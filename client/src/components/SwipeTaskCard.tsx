@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronDown, StickyNote, Trash2 } from "lucide-react";
+import { Check, ChevronDown, StickyNote } from "lucide-react";
+import { SwipeToDelete } from "./SwipeToDelete";
 import type { Task, TaskStatus } from "../types";
 import {
   cn,
@@ -19,8 +20,6 @@ interface SwipeTaskCardProps {
   onDelete: (task: Task) => void;
 }
 
-const MAX_REVEAL = 96;
-
 const STATUS_ORDER: TaskStatus[] = ["todo", "doing", "blocked", "done"];
 
 const STATUS_DOT: Record<TaskStatus, string> = {
@@ -37,17 +36,11 @@ export function SwipeTaskCard({
   onChangeStatus,
   onDelete
 }: SwipeTaskCardProps) {
-  const [offset, setOffset] = useState(0);
-  const [open, setOpen] = useState(false);
   const [notesOpen, setNotesOpen] = useState(false);
   const notesId = useId();
   const [statusMenu, setStatusMenu] = useState<{ top: number; left: number } | null>(null);
   const statusButtonRef = useRef<HTMLButtonElement>(null);
   const statusMenuRef = useRef<HTMLDivElement>(null);
-  const draggingRef = useRef(false);
-  const skipClickRef = useRef(false);
-  const startXRef = useRef(0);
-  const startOffsetRef = useRef(0);
 
   const level = getTaskPrioritySignal(task.priority);
   const isDone = task.status === "done";
@@ -134,96 +127,8 @@ export function SwipeTaskCard({
     if (status !== task.status) onChangeStatus(task, status);
   };
 
-  const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-    // Los controles internos y el texto de las notas no inician el gesto de deslizar.
-    if ((event.target as HTMLElement).closest("[data-status-toggle], [data-no-swipe]")) return;
-    startXRef.current = event.clientX;
-    startOffsetRef.current = open ? -MAX_REVEAL : 0;
-    draggingRef.current = false;
-
-    const onMove = (moveEvent: PointerEvent) => {
-      const delta = moveEvent.clientX - startXRef.current;
-      if (Math.abs(delta) > 5) {
-        draggingRef.current = true;
-      }
-      if (!draggingRef.current) return;
-      const next = Math.max(-MAX_REVEAL, Math.min(0, startOffsetRef.current + delta));
-      setOffset(next);
-    };
-
-    const onUp = (upEvent: PointerEvent) => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      if (!draggingRef.current) return;
-      skipClickRef.current = true;
-      const finalVal = Math.max(
-        -MAX_REVEAL,
-        Math.min(0, startOffsetRef.current + (upEvent.clientX - startXRef.current))
-      );
-      if (finalVal <= -48) {
-        setOpen(true);
-        setOffset(-MAX_REVEAL);
-      } else {
-        setOpen(false);
-        setOffset(0);
-      }
-    };
-
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-  };
-
   return (
-    <div
-      className={cn(
-        "relative shrink-0 overflow-clip rounded-xl border bg-[var(--card-bg)] shadow-sm transition-shadow",
-        active
-          ? "border-[var(--primary)] ring-1 ring-[var(--primary)] shadow-md"
-          : "border-[var(--line)] hover:border-[var(--line-strong)] hover:shadow-md"
-      )}
-    >
-      <button
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation();
-          onDelete(task);
-        }}
-        className="absolute inset-y-0 right-0 flex w-24 items-center justify-center gap-1.5 bg-red-600 text-xs font-bold text-white transition hover:bg-red-700"
-      >
-        <Trash2 className="h-3.5 w-3.5" />
-        <span>Eliminar</span>
-      </button>
-
-      <div
-        role="button"
-        tabIndex={0}
-        onPointerDown={handlePointerDown}
-        onClick={() => {
-          if (skipClickRef.current) {
-            skipClickRef.current = false;
-            return;
-          }
-          if (open) {
-            setOpen(false);
-            setOffset(0);
-            return;
-          }
-          onSelect();
-        }}
-        onKeyDown={(e) => {
-          // Solo cuando el foco está en la tarjeta, no en un botón interno.
-          if (e.target !== e.currentTarget) return;
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            onSelect();
-          }
-        }}
-        style={{ transform: `translateX(${offset}px)` }}
-        className={cn(
-          "relative z-10 cursor-pointer touch-pan-y bg-[var(--card-bg)] py-3.5 pl-4 pr-3.5 transition-transform duration-150 ease-out hover:bg-[var(--card-hover)]",
-          active && "bg-[color-mix(in_srgb,var(--card-bg)_92%,var(--primary)_8%)]"
-        )}
-      >
+    <SwipeToDelete active={active} onSelect={onSelect} onDelete={() => onDelete(task)}>
         <span className={cn("absolute inset-y-0 left-0 w-1", accentBar)} aria-hidden="true" />
 
         <div className="flex items-start justify-between gap-3">
@@ -375,7 +280,6 @@ export function SwipeTaskCard({
             {notes}
           </div>
         )}
-      </div>
-    </div>
+    </SwipeToDelete>
   );
 }

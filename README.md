@@ -1,6 +1,6 @@
 # Task Vault Local
 
-App web local construida con **React + TypeScript + Tailwind CSS + Lucide + Recharts** sobre un servidor local Node.js sin servicios externos. Permite gestionar tareas operativas, bóveda diaria (enlaces, pasos, comandos con placeholders y notas), historias de Jira por sprint y un **dashboard interactivo de métricas y desempeño**.
+App web local construida con **React + TypeScript + Tailwind CSS + Lucide + Recharts** sobre un servidor local Node.js sin servicios externos. Permite gestionar tus tareas, recursos de uso diario (enlaces, pasos, comandos con placeholders y notas), historias de Jira por sprint y un **dashboard interactivo de métricas y desempeño**.
 
 ## Requisitos
 
@@ -58,10 +58,10 @@ npm test
 Pantalla de inicio (atajo `H`) que reúne lo del día:
 
 - **Necesita tu atención:** historias tuyas devueltas de QA en este sprint, bloqueadas o sin moverse
-  en desarrollo/QA más de N días (configurable), y tareas operativas atrasadas.
+  en desarrollo/QA más de N días (configurable), y tus tareas atrasadas.
 - **Hoy:** tareas atrasadas, de hoy, urgentes sin fecha y en curso.
 - **Mi sprint:** avance en Story Points, historias por etapa y tus historias abiertas.
-- **Accesos rápidos:** favoritos y lo más usado de la Bóveda.
+- **Accesos rápidos:** favoritos y lo más usado de Recursos.
 - **Standup:** "Ayer / Hoy / Bloqueos" armado con tus tareas cerradas y tus propios movimientos en Jira
   desde el día hábil anterior (el lunes mira desde el viernes). Botón para copiarlo.
 

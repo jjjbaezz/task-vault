@@ -3,7 +3,7 @@
 Guía para instalar y configurar la app desde cero. No necesitas saber programar: son unos 10 minutos,
 la mayor parte esperando a que se instale sola la primera vez.
 
-La app corre **solo en tu computadora**. Tus tareas, tu Bóveda y tu conexión con Jira no salen de tu equipo.
+La app corre **solo en tu computadora**. Tus tareas, tus recursos y tu conexión con Jira no salen de tu equipo.
 
 ---
 
@@ -65,7 +65,7 @@ No cierres la ventana de Terminal mientras uses la app. Para apagarla, ciérrala
 
 ## 4. Conectar Jira
 
-Sin Jira la app ya sirve para tareas y Bóveda. Para ver tu sprint, Mi día completo y Métricas, conéctala:
+Sin Jira la app ya sirve para tus tareas y recursos. Para ver tu sprint, Mi día completo y Métricas, conéctala:
 
 ### 4.1 Crear tu token de API
 
@@ -108,10 +108,10 @@ Revisa que cada una tenga sentido. Si tu equipo usa nombres propios (por ejemplo
 
 - **Mi día**: lo que tienes que mirar hoy (historias devueltas, bloqueadas o estancadas, tus tareas y
   accesos rápidos).
-- **Operativas**: tus tareas propias, fuera de Jira (Hoy, Atrasadas, Prioridad…).
+- **Mis tareas**: tus tareas propias, fuera de Jira (Hoy, Atrasadas, Prioridad…).
 - **Sprint (Jira)**: las historias del sprint, con filtros por persona, tipo y estado.
 - **Métricas**: avance, velocidad, calidad y tiempos del sprint. El icono ⓘ explica cada una.
-- **Bóveda**: enlaces, pasos, comandos y notas que usas a diario.
+- **Recursos**: enlaces, pasos, comandos y notas que usas a diario.
 - **Buscar cualquier cosa**: `Ctrl+K` (Windows) o `Cmd+K` (Mac).
 
 ## 6. Pasar tus datos de otra instalación (opcional)
@@ -124,7 +124,7 @@ Si ya usabas la app en otra computadora:
 Importar **reemplaza** lo que haya en la nueva (antes guarda una copia automática). El token de Jira
 **no** viaja en el respaldo: vuelve a ponerlo en la conexión con Jira.
 
-> El archivo de respaldo contiene tu Bóveda sin cifrar. Guárdalo en un lugar seguro.
+> El archivo de respaldo contiene tus recursos sin cifrar. Guárdalo en un lugar seguro.
 
 ## Problemas comunes
 
@@ -142,6 +142,6 @@ Importar **reemplaza** lo que haya en la nueva (antes guarda una copia automáti
 **Nunca compartas tu propia carpeta de la app tal como está.** Dentro están:
 
 - `.env.local`: tu token de Jira.
-- `data/`: tus tareas, tu Bóveda y tus respaldos.
+- `data/`: tus tareas, tus recursos y tus respaldos.
 
 Comparte solo una copia limpia, sin esos dos, o el repositorio del proyecto si lo hay.

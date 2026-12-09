@@ -60,22 +60,23 @@ import { MyDayView } from "./components/MyDayView";
 import { NotificationBell } from "./components/NotificationBell";
 import { useNotifications } from "./lib/useNotifications";
 import { SwipeTaskCard } from "./components/SwipeTaskCard";
+import { SwipeToDelete } from "./components/SwipeToDelete";
 
 const TASK_TITLES: Record<string, string> = {
-  "operational-today": "Operativas · Hoy",
-  "operational-overdue": "Operativas · Atrasadas",
-  "operational-priority": "Operativas · Por prioridad",
-  "operational-all": "Operativas · Todas",
-  "operational-done": "Operativas · Hechas"
+  "operational-today": "Mis tareas · Hoy",
+  "operational-overdue": "Mis tareas · Atrasadas",
+  "operational-priority": "Mis tareas · Por prioridad",
+  "operational-all": "Mis tareas · Todas",
+  "operational-done": "Mis tareas · Hechas"
 };
 
 const VAULT_TITLES: Record<string, string> = {
-  favorites: "Bóveda · Favoritos",
-  all: "Bóveda · Todas",
-  link: "Bóveda · Enlaces",
-  runbook: "Bóveda · Pasos",
-  command: "Bóveda · Comandos",
-  note: "Bóveda · Notas"
+  favorites: "Recursos · Favoritos",
+  all: "Recursos · Todos",
+  link: "Recursos · Enlaces",
+  runbook: "Recursos · Pasos",
+  command: "Recursos · Comandos",
+  note: "Recursos · Notas"
 };
 
 const TASK_FILTERS: Array<{ view: ViewKey; label: string }> = [
@@ -87,7 +88,7 @@ const TASK_FILTERS: Array<{ view: ViewKey; label: string }> = [
 ];
 
 const VAULT_FILTERS: Array<{ view: ViewKey; label: string }> = [
-  { view: "vault:all", label: "Todas" },
+  { view: "vault:all", label: "Todos" },
   { view: "vault:favorites", label: "Favoritos" },
   { view: "vault:link", label: "Enlaces" },
   { view: "vault:runbook", label: "Pasos" },
@@ -198,13 +199,10 @@ export default function App() {
     localStorage.setItem("task-vault-theme", theme);
   }, [theme]);
 
+  // Sin aviso: el cambio de tema ya se ve en pantalla.
   const toggleTheme = useCallback(() => {
-    setTheme((prev) => {
-      const next = prev === "dark" ? "light" : "dark";
-      notify(next === "dark" ? "Tema oscuro activado" : "Tema claro activado", "info");
-      return next;
-    });
-  }, [notify]);
+    setTheme((prev) => (prev === "dark" ? "light" : "dark"));
+  }, []);
 
   const loadData = useCallback(async () => {
     try {
@@ -769,16 +767,16 @@ export default function App() {
       if (id) {
         await api.updateVault(id, payload);
         setSelection({ kind: "vault", id });
-        notify("Entrada actualizada", "success");
+        notify("Recurso actualizado", "success");
       } else {
         const created = await api.createVault(payload);
         setDraftVault(null);
         setSelection({ kind: "vault", id: created.id });
-        notify("Entrada guardada en bóveda", "success");
+        notify("Recurso guardado", "success");
       }
       await loadData();
     } catch (err) {
-      notify(err instanceof Error ? err.message : "Error guardando entrada", "error");
+      notify(err instanceof Error ? err.message : "Error guardando recurso", "error");
     }
   };
 
@@ -789,10 +787,10 @@ export default function App() {
         setSelection(null);
         setDraftVault(null);
       }
-      notify("Entrada eliminada", "info");
+      notify("Recurso eliminado", "info");
       await loadData();
     } catch (err) {
-      notify(err instanceof Error ? err.message : "Error eliminando entrada", "error");
+      notify(err instanceof Error ? err.message : "Error eliminando recurso", "error");
     }
   };
 
@@ -819,7 +817,7 @@ export default function App() {
       setView("tasks:operational-all");
       setDraftTask(null);
       setSelection({ kind: "task", id: created.id });
-      notify(`Tarea operativa creada para ${issue.key}`, "success");
+      notify(`Tarea creada para ${issue.key}`, "success");
       await loadData();
     } catch (err) {
       notify(err instanceof Error ? err.message : "No se pudo crear la tarea", "error");
@@ -1104,20 +1102,15 @@ export default function App() {
     const active = selection?.kind === "vault" && selection.id === entry.id;
     const preview = (entry.meta?.url || entry.content || "").replace(/\s+/g, " ").trim();
     return (
-      <button
+      <SwipeToDelete
         key={entry.id}
-        type="button"
-        onClick={() => {
+        active={active}
+        onSelect={() => {
           setDraftTask(null);
           setDraftVault(null);
           setSelection({ kind: "vault", id: entry.id });
         }}
-        className={cn(
-          "relative w-full shrink-0 overflow-hidden rounded-xl border bg-[var(--card-bg)] py-3.5 pl-4 pr-3.5 text-left shadow-sm transition hover:bg-[var(--card-hover)]",
-          active
-            ? "border-[var(--primary)] bg-[color-mix(in_srgb,var(--card-bg)_92%,var(--primary)_8%)] ring-1 ring-[var(--primary)] shadow-md"
-            : "border-[var(--line)] hover:border-[var(--line-strong)] hover:shadow-md"
-        )}
+        onDelete={() => handleDeleteVault(entry)}
       >
         <span className="absolute inset-y-0 left-0 w-1 bg-[var(--primary)]/60" aria-hidden="true" />
         <div className="flex items-start justify-between gap-3">
@@ -1137,7 +1130,7 @@ export default function App() {
         <div className="mt-2 truncate text-[11.5px] text-[var(--muted)]">
           {entry.tags.length ? entry.tags.map((t) => `#${t}`).join("  ") : "Sin etiquetas"}
         </div>
-      </button>
+      </SwipeToDelete>
     );
   };
 
@@ -1184,7 +1177,7 @@ export default function App() {
           <button
             type="button"
             onClick={startNewTask}
-            title="Nueva tarea operativa (N)"
+            title="Nueva tarea (N)"
             className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-gradient-to-b from-[var(--primary)] to-[var(--primary-strong)] px-3 text-xs font-semibold text-white shadow-sm shadow-blue-600/25 transition hover:brightness-110"
           >
             <Plus className="h-3.5 w-3.5" />
@@ -1194,11 +1187,11 @@ export default function App() {
           <button
             type="button"
             onClick={startNewVault}
-            title="Nueva entrada en bóveda (V)"
+            title="Nuevo recurso (V)"
             className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--line-strong)] bg-[var(--panel-soft)] px-2.5 text-xs font-medium text-[var(--text)] transition hover:bg-[var(--card-hover)]"
           >
             <BookOpen className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Bóveda</span>
+            <span className="hidden sm:inline">Recurso</span>
           </button>
 
           <div className="mx-1 h-5 w-px bg-[var(--line)]" />
@@ -1287,7 +1280,7 @@ export default function App() {
             )}
           </button>
 
-          {/* Group: Operativas */}
+          {/* Group: Mis tareas */}
           <div className="mb-1.5">
             <button
               type="button"
@@ -1295,7 +1288,7 @@ export default function App() {
               className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] font-semibold text-[var(--text-secondary)] transition hover:bg-[var(--panel-soft)] hover:text-[var(--text)]"
             >
               <CalendarCheck2 className="h-4 w-4 text-[var(--primary)]" />
-              <span>Operativas</span>
+              <span>Mis tareas</span>
               <ChevronRight
                 className={cn(
                   "ml-auto h-3.5 w-3.5 text-[var(--muted)] transition-transform",
@@ -1435,7 +1428,7 @@ export default function App() {
             )}
           </div>
 
-          {/* Group: Bóveda */}
+          {/* Group: Recursos */}
           <div className="mb-1.5">
             <button
               type="button"
@@ -1443,7 +1436,7 @@ export default function App() {
               className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] font-semibold text-[var(--text-secondary)] transition hover:bg-[var(--panel-soft)] hover:text-[var(--text)]"
             >
               <BookOpen className="h-4 w-4 text-emerald-500" />
-              <span>Bóveda</span>
+              <span>Recursos</span>
               <ChevronRight
                 className={cn(
                   "ml-auto h-3.5 w-3.5 text-[var(--muted)] transition-transform",
@@ -1519,7 +1512,7 @@ export default function App() {
               </kbd>
             </div>
             <div className="flex items-center justify-between">
-              <span>Nueva bóveda</span>
+              <span>Nuevo recurso</span>
               <kbd className="rounded border border-[var(--line)] bg-[var(--panel-soft)] px-1.5 py-0.5 font-semibold text-[var(--text-secondary)]">
                 V
               </kbd>
@@ -1795,7 +1788,7 @@ export default function App() {
                       </div>
                       <div className="text-sm font-bold">Sin coincidencias</div>
                       <p className="mt-1 max-w-xs text-xs text-[var(--muted)]">
-                        No se encontraron tareas, historias del sprint ni entradas de bóveda con “{search}”.
+                        No se encontraron tareas, historias del sprint ni recursos con “{search}”.
                       </p>
                     </div>
                   ) : (
@@ -1834,7 +1827,7 @@ export default function App() {
                       <p className="mt-1 max-w-xs text-xs text-[var(--muted)]">
                         {mode === "operational-today"
                           ? "Aquí aparecen tareas pendientes con fecha de hoy/vencida o urgentes sin fecha."
-                          : "Crea una tarea operativa o cambia de filtro para ver otros pendientes."}
+                          : "Crea una tarea o cambia de filtro para ver otros pendientes."}
                       </p>
                       <div className="mt-4 flex flex-wrap justify-center gap-2">
                         <button
@@ -1917,7 +1910,7 @@ export default function App() {
                     <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-xl border border-[var(--line)] bg-[var(--panel)] text-emerald-500">
                       <BookOpen className="h-5 w-5" />
                     </div>
-                    <div className="text-sm font-bold">Bóveda vacía en esta categoría</div>
+                    <div className="text-sm font-bold">Sin recursos en esta categoría</div>
                     <p className="mt-1 max-w-xs text-xs text-[var(--muted)]">
                       Guarda enlaces, comandos con variables, pasos o notas importantes.
                     </p>
@@ -1926,7 +1919,7 @@ export default function App() {
                       onClick={startNewVault}
                       className="mt-4 rounded-lg bg-[var(--primary)] px-3.5 py-1.5 text-xs font-semibold text-white"
                     >
-                      + Nueva entrada
+                      + Nuevo recurso
                     </button>
                   </div>
                 ) : (

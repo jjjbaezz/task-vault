@@ -59,15 +59,15 @@ const STAGE_ORDER: JiraStage[] = ["todo", "dev", "blocked", "qa", "done"];
 
 const DEFAULT_VIEW_OPTIONS: Array<{ value: ViewKey; label: string }> = [
   { value: "home:my-day", label: "Mi día" },
-  { value: "tasks:operational-today", label: "Operativas · Hoy" },
-  { value: "tasks:operational-overdue", label: "Operativas · Atrasadas" },
-  { value: "tasks:operational-priority", label: "Operativas · Por prioridad" },
-  { value: "tasks:operational-all", label: "Operativas · Todas" },
-  { value: "tasks:operational-done", label: "Operativas · Hechas" },
+  { value: "tasks:operational-today", label: "Mis tareas · Hoy" },
+  { value: "tasks:operational-overdue", label: "Mis tareas · Atrasadas" },
+  { value: "tasks:operational-priority", label: "Mis tareas · Por prioridad" },
+  { value: "tasks:operational-all", label: "Mis tareas · Todas" },
+  { value: "tasks:operational-done", label: "Mis tareas · Hechas" },
   { value: "jira:sprint", label: "Sprint (Jira) · Historias activas" },
   { value: "jira:metrics", label: "Sprint (Jira) · Métricas" },
-  { value: "vault:all", label: "Bóveda · Todas" },
-  { value: "vault:favorites", label: "Bóveda · Favoritos" }
+  { value: "vault:all", label: "Recursos · Todos" },
+  { value: "vault:favorites", label: "Recursos · Favoritos" }
 ];
 
 export function SettingsPanel({
@@ -594,7 +594,7 @@ export function SettingsPanel({
                   Exportar
                 </div>
                 <p className={hintClass}>
-                  Descarga tareas, Bóveda, recordatorios y configuración. El token de Jira no se incluye.
+                  Descarga tareas, recursos, recordatorios y configuración. El token de Jira no se incluye.
                 </p>
                 <a
                   href="/api/export"
@@ -634,7 +634,7 @@ export function SettingsPanel({
               </div>
             </div>
             <p className={cn(hintClass, "mt-3")}>
-              Ojo: la Bóveda se guarda sin cifrar en el archivo exportado. No lo dejes en carpetas compartidas.
+              Ojo: los recursos se guardan sin cifrar en el archivo exportado. No lo dejes en carpetas compartidas.
             </p>
           </Section>
 

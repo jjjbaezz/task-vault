@@ -509,7 +509,7 @@ export function MyDayView({
                           {task.title}
                         </span>
                         <span className="mt-0.5 block text-xs text-[var(--muted)]">
-                          Tarea operativa con fecha {task.dueDate}
+                          Tarea con fecha {task.dueDate}
                         </span>
                       </span>
                       <span
@@ -693,7 +693,7 @@ export function MyDayView({
             <Panel icon={<Star className="h-4 w-4" />} title="Accesos rápidos" count={quickAccess.length}>
               {quickAccess.length === 0 ? (
                 <EmptyNote icon={<BookOpen className="h-4 w-4 text-emerald-500" />} title="Sin accesos todavía">
-                  Añade entradas a la Bóveda y aparecerán aquí; las favoritas van primero.
+                  Añade recursos y aparecerán aquí; las favoritas van primero.
                 </EmptyNote>
               ) : (
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">

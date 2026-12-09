@@ -90,7 +90,7 @@ export function CommandPalette({
       {
         id: "act-new-task",
         group: "Acciones rápidas",
-        title: "Crear nueva tarea operativa",
+        title: "Crear nueva tarea",
         subtitle: "Atajo: N",
         icon: "action",
         onSelect: () => {
@@ -101,7 +101,7 @@ export function CommandPalette({
       {
         id: "act-new-vault",
         group: "Acciones rápidas",
-        title: "Crear nueva entrada en Bóveda",
+        title: "Crear nuevo recurso",
         subtitle: "Atajo: V",
         icon: "action",
         onSelect: () => {
@@ -179,7 +179,7 @@ export function CommandPalette({
       .slice(0, q ? 8 : 4)
       .map((t) => ({
         id: `task-${t.id}`,
-        group: "Tareas operativas",
+        group: "Mis tareas",
         title: t.title,
         subtitle: [t.jiraIssueKey, t.project, t.dueDate || "Sin fecha"].filter(Boolean).join(" · "),
         icon: "task",
@@ -217,7 +217,7 @@ export function CommandPalette({
       .slice(0, q ? 8 : 4)
       .map((v) => ({
         id: `vault-${v.id}`,
-        group: "Bóveda",
+        group: "Recursos",
         title: v.title,
         subtitle: `${VAULT_TYPE_LABELS[v.type] || v.type}${v.tags.length ? ` · ${v.tags.join(", ")}` : ""}`,
         icon: "vault",
@@ -295,7 +295,7 @@ export function CommandPalette({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Buscar tareas, historias Jira, bóveda o ejecutar acción..."
+            placeholder="Buscar tareas, historias Jira, recursos o ejecutar acción..."
             className="w-full bg-transparent text-sm text-[var(--text)] placeholder:text-[var(--muted)] focus:outline-none"
           />
           <kbd className="rounded-md border border-[var(--line)] bg-[var(--panel-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--muted)]">

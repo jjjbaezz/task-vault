@@ -128,8 +128,8 @@ export function DetailPanel({
         : "Nueva tarea"
       : mode === "vault"
         ? vault?.id
-          ? "Editar entrada"
-          : "Nueva entrada · Bóveda"
+          ? "Editar recurso"
+          : "Nuevo recurso"
         : mode === "jira" && jiraIssue
           ? `Historia · ${jiraIssue.key}`
           : "Detalle";
@@ -244,7 +244,7 @@ export function DetailPanel({
             Sin elemento seleccionado
           </div>
           <p className="mt-1 max-w-[260px] text-xs leading-relaxed text-[var(--muted)]">
-            Haz clic en una tarea, historia del sprint o entrada de la bóveda para ver y editar su detalle aquí.
+            Haz clic en una tarea, historia del sprint o recurso para ver y editar su detalle aquí.
           </p>
         </div>
       )}
@@ -532,7 +532,7 @@ export function DetailPanel({
                 <button
                   type="button"
                   onClick={async () => {
-                    if (!confirm("¿Eliminar esta entrada de la bóveda?")) return;
+                    if (!confirm("¿Eliminar este recurso?")) return;
                     await onDeleteVault(vault as VaultEntry);
                   }}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-red-500/12 px-3 py-2 text-xs font-semibold text-red-500 transition hover:bg-red-600 hover:text-white"
@@ -672,7 +672,7 @@ export function DetailPanel({
               className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-b from-[var(--primary)] to-[var(--primary-strong)] px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition hover:brightness-110"
             >
               <Plus className="h-3.5 w-3.5" />
-              <span>Crear tarea operativa</span>
+              <span>Crear tarea</span>
             </button>
             <button
               type="button"
