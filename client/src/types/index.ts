@@ -38,6 +38,60 @@ export interface LocalDataResponse {
   tasks: Task[];
   vault: VaultEntry[];
   tags: string[];
+  settings?: AppSettings;
+}
+
+export type JiraStage = "todo" | "dev" | "blocked" | "qa" | "done";
+
+export interface AppSettings {
+  general: {
+    defaultView: ViewKey;
+  };
+  metrics: {
+    closedSprints: number;
+    cacheMinutes: number;
+    /** nombre de columna en minúsculas → etapa asignada manualmente */
+    columnStages: Record<string, JiraStage>;
+  };
+  backups: {
+    keep: number;
+    everyNChanges: number;
+  };
+}
+
+export interface JiraConnectionInfo {
+  baseUrl: string;
+  email: string;
+  boardId: string;
+  hasToken: boolean;
+  configured: boolean;
+}
+
+export interface JiraConnectionInput {
+  baseUrl: string;
+  email: string;
+  boardId: string;
+  /** vacío = conservar el token guardado */
+  apiToken?: string;
+}
+
+export interface JiraConnectionTestResult {
+  ok: boolean;
+  user?: string | null;
+  board?: { id: number; name: string; type: string } | null;
+  error?: string;
+}
+
+export interface BoardColumnInfo {
+  name: string;
+  stage: JiraStage;
+  autoStage: JiraStage;
+  statuses: string[];
+}
+
+export interface SettingsResponse {
+  settings: AppSettings;
+  jira: JiraConnectionInfo;
 }
 
 export interface JiraUser {
@@ -172,7 +226,8 @@ export type ViewKey =
   | "vault:access"
   | "vault:runbook"
   | "vault:command"
-  | "vault:note";
+  | "vault:note"
+  | "settings:general";
 
 export type Selection =
   | { kind: "task"; id: string | null }

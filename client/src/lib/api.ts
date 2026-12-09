@@ -1,10 +1,16 @@
 import type {
+  AppSettings,
+  BoardColumnInfo,
+  JiraConnectionInfo,
+  JiraConnectionInput,
+  JiraConnectionTestResult,
   JiraIssue,
   JiraIssueDetail,
   JiraMetricsPayload,
   JiraSprint,
   JiraUser,
   LocalDataResponse,
+  SettingsResponse,
   Task,
   VaultEntry
 } from "../types";
@@ -63,5 +69,20 @@ export const api = {
     request<JiraIssueDetail>(`/api/jira/issue/${encodeURIComponent(key)}`),
 
   getJiraMetrics: (refresh = false) =>
-    request<JiraMetricsPayload>(refresh ? "/api/jira/metrics?refresh=1" : "/api/jira/metrics")
+    request<JiraMetricsPayload>(refresh ? "/api/jira/metrics?refresh=1" : "/api/jira/metrics"),
+
+  getSettings: () => request<SettingsResponse>("/api/settings"),
+  updateSettings: (payload: Partial<AppSettings>) =>
+    request<SettingsResponse>("/api/settings", { method: "PUT", body: JSON.stringify(payload) }),
+  updateJiraConnection: (payload: JiraConnectionInput) =>
+    request<{ jira: JiraConnectionInfo }>("/api/settings/jira", {
+      method: "PUT",
+      body: JSON.stringify(payload)
+    }),
+  testJiraConnection: (payload: JiraConnectionInput) =>
+    request<JiraConnectionTestResult>("/api/settings/jira/test", {
+      method: "POST",
+      body: JSON.stringify(payload)
+    }),
+  getBoardColumns: () => request<{ columns: BoardColumnInfo[] }>("/api/jira/board-columns")
 };

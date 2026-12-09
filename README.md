@@ -4,19 +4,24 @@ App web local construida con **React + TypeScript + Tailwind CSS + Lucide + Rech
 
 ## Requisitos
 
-- Node.js 18+ (probado en Node 24).
+- Node.js 18+ (probado en Node 22 y 24).
 
 ## Compilar y arrancar
 
 ```bash
+npm --prefix client ci   # solo la primera vez (o tras cambiar de sistema operativo)
 npm run build
 node server.js
 ```
 
-La app queda en `http://127.0.0.1:4545`.
+La app queda en `http://127.0.0.1:4545` y se abre sola en el navegador (`NO_OPEN=1` lo evita).
 
-En macOS también puedes usar doble clic en [start.command](/Users/u48738/Desktop/AI TOOLS/Proyecto N/start.command).
-Si existe [`.env.local`](</Users/u48738/Desktop/AI TOOLS/Proyecto N/.env.local>), `start.command` y `server.js` lo cargan automáticamente antes de iniciar.
+Atajos de doble clic:
+- **Windows:** `start.cmd` (instala dependencias y compila si hace falta).
+- **macOS:** `start.command`.
+
+> Si copias el proyecto entre Mac y Windows, borra `client/node_modules` y vuelve a ejecutar
+> `npm --prefix client ci`: los ejecutables de `node_modules/.bin` son distintos en cada sistema.
 
 ## Datos y respaldos
 
@@ -34,9 +39,23 @@ DATA_DIR="/ruta/a/mi/carpeta" node server.js
 npm test
 ```
 
+## Configuración
+
+La pantalla **Configuración** (barra lateral, icono de engranaje o `Ctrl+K` → "Abrir configuración") permite:
+
+- **Conexión con Jira:** URL, correo, tablero y token, con botón para probar la conexión. Se guarda en
+  `.env.local`; el token nunca se envía al navegador ni entra en respaldos o exportaciones.
+- **Columnas del tablero:** asignar cada columna a una etapa (Por hacer, En desarrollo, Bloqueado,
+  QA / revisión, Hecho). Las métricas usan esto para tiempos por etapa, cycle time y devoluciones.
+- **Métricas:** cuántos sprints cerrados analizar y minutos de caché.
+- **General:** vista que se abre al iniciar.
+- **Respaldos:** cuántos conservar y cada cuántos cambios crear uno.
+
+Todo excepto la conexión con Jira se guarda en `data.json` (clave `settings`).
+
 ## Conexión con Jira (opcional)
 
-Para habilitar **Sprint (Jira)** y **Métricas**, define estas variables en [`.env.local`](</Users/u48738/Desktop/AI TOOLS/Proyecto N/.env.local>) o en tu entorno:
+Para habilitar **Sprint (Jira)** y **Métricas**, configúrala desde la pantalla de Configuración, o define estas variables en `.env.local` o en tu entorno:
 
 ```bash
 JIRA_BASE_URL="https://tu-dominio.atlassian.net" \
@@ -51,6 +70,8 @@ Endpoints expuestos:
 - `GET /api/jira/sprint[?sprintId=ID]` (sprint activo o específico + historias + Story Points)
 - `GET /api/jira/issue/:key` (detalle completo de historia)
 - `GET /api/jira/metrics[?refresh=1]` (métricas de sprint activo + velocidad histórica personal y de equipo)
+- `GET /api/jira/board-columns` (columnas del tablero con su etapa asignada y la automática)
+- `GET|PUT /api/settings` · `PUT /api/settings/jira` · `POST /api/settings/jira/test`
 
 ## Seguridad implementada
 

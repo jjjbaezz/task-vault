@@ -10,6 +10,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Settings,
   ShieldCheck,
   Star,
   Sun,
@@ -19,6 +20,7 @@ import {
   Zap
 } from "lucide-react";
 import type {
+  AppSettings,
   JiraIssue,
   JiraIssueDetail,
   JiraMetricsPayload,
@@ -48,6 +50,7 @@ import { CommandPalette } from "./components/CommandPalette";
 import { DetailPanel } from "./components/DetailPanel";
 import { MetricsDashboard } from "./components/MetricsDashboard";
 import { OverlayDropdown, type DropdownOption } from "./components/OverlayDropdown";
+import { SettingsPanel } from "./components/SettingsPanel";
 import { SwipeTaskCard } from "./components/SwipeTaskCard";
 
 const TASK_TITLES: Record<string, string> = {
@@ -110,6 +113,8 @@ export default function App() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [vault, setVault] = useState<VaultEntry[]>([]);
   const [dataError, setDataError] = useState<string | null>(null);
+  const [settings, setSettings] = useState<AppSettings | null>(null);
+  const initialViewApplied = useRef(false);
 
   const [view, setView] = useState<ViewKey>("tasks:operational-today");
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({
@@ -180,6 +185,7 @@ export default function App() {
       const payload = await api.getData();
       setTasks(payload.tasks || []);
       setVault(payload.vault || []);
+      if (payload.settings) setSettings(payload.settings);
       setDataError(null);
     } catch (err) {
       setDataError(err instanceof Error ? err.message : "Error cargando datos");
@@ -354,6 +360,33 @@ export default function App() {
     [jiraLoaded, jiraSprints.length, loadJiraMetrics, loadJiraSprint, loadJiraSprintsList, metrics]
   );
 
+  // Abrir la vista inicial elegida en Configuración (solo al cargar la app)
+  useEffect(() => {
+    if (initialViewApplied.current || !settings) return;
+    initialViewApplied.current = true;
+    if (settings.general.defaultView !== view) {
+      handleViewChange(settings.general.defaultView);
+    }
+  }, [settings, view, handleViewChange]);
+
+  const handleSettingsSaved = useCallback((next: AppSettings) => {
+    setSettings(next);
+    // Las métricas dependen de las columnas y del número de sprints: forzar recarga
+    setMetrics(null);
+  }, []);
+
+  const handleJiraConnectionSaved = useCallback(() => {
+    setMetrics(null);
+    setJiraLoaded(false);
+    setJiraSprint(null);
+    setJiraSprints([]);
+    setSelectedSprintId(null);
+    setJiraIssues([]);
+    setJiraDetails({});
+    setJiraUser(null);
+    setJiraError(null);
+  }, []);
+
   // Operational tasks helpers
   const operationalTasks = useMemo(
     () => tasks.filter((t) => (t.workType || "operativa") === "operativa"),
@@ -416,7 +449,8 @@ export default function App() {
       "vault:access": getVaultByMode("access").length,
       "vault:runbook": getVaultByMode("runbook").length,
       "vault:command": getVaultByMode("command").length,
-      "vault:note": getVaultByMode("note").length
+      "vault:note": getVaultByMode("note").length,
+      "settings:general": ""
     }),
     [getTasksByMode, getVaultByMode, jiraIssues.length, jiraLoaded, metrics?.history.length]
   );
@@ -697,6 +731,7 @@ export default function App() {
 
   const [scope, mode] = view.split(":");
   const isMetricsView = view === "jira:metrics" && !search.trim();
+  const isSettingsView = view === "settings:general" && !search.trim();
 
   const currentTasks = scope === "tasks" ? getTasksByMode(mode) : [];
   const currentVault = scope === "vault" ? getVaultByMode(mode) : [];
@@ -982,6 +1017,19 @@ export default function App() {
 
           <button
             type="button"
+            onClick={() => handleViewChange("settings:general")}
+            title="Configuración"
+            aria-label="Abrir configuración"
+            className={cn(
+              "flex h-8 w-8 items-center justify-center rounded-lg transition hover:bg-[var(--panel-soft)] hover:text-[var(--text)]",
+              view === "settings:general" ? "text-[var(--primary)]" : "text-[var(--muted)]"
+            )}
+          >
+            <Settings className="h-4 w-4" />
+          </button>
+
+          <button
+            type="button"
             onClick={toggleTheme}
             title={theme === "dark" ? "Cambiar a tema claro" : "Cambiar a tema oscuro"}
             aria-label="Cambiar tema"
@@ -1174,7 +1222,21 @@ export default function App() {
             )}
           </div>
 
-          <div className="mt-auto grid gap-1.5 border-t border-[var(--line)] px-2.5 pt-3 text-[11px] text-[var(--muted)]">
+          <button
+            type="button"
+            onClick={() => handleViewChange("settings:general")}
+            className={cn(
+              "mt-auto mb-2 flex w-full items-center gap-2 rounded-lg border px-2.5 py-2 text-left text-[13px] transition",
+              view === "settings:general" && !search.trim()
+                ? "border-[var(--primary-border)] bg-[var(--primary-soft)] font-semibold text-[var(--primary)]"
+                : "border-transparent font-semibold text-[var(--text-secondary)] hover:bg-[var(--panel-soft)] hover:text-[var(--text)]"
+            )}
+          >
+            <Settings className="h-4 w-4" />
+            <span>Configuración</span>
+          </button>
+
+          <div className="grid gap-1.5 border-t border-[var(--line)] px-2.5 pt-3 text-[11px] text-[var(--muted)]">
             <div className="flex items-center justify-between">
               <span>Paleta rápida</span>
               <kbd className="rounded border border-[var(--line)] bg-[var(--panel-soft)] px-1.5 py-0.5 font-semibold text-[var(--text-secondary)]">
@@ -1196,8 +1258,14 @@ export default function App() {
           </div>
         </aside>
 
-        {/* Main Content: Either Metrics Dashboard OR List + Detail Split */}
-        {isMetricsView ? (
+        {/* Main Content: Settings, Metrics Dashboard OR List + Detail Split */}
+        {isSettingsView ? (
+          <SettingsPanel
+            onNotify={notify}
+            onSettingsSaved={handleSettingsSaved}
+            onJiraConnectionSaved={handleJiraConnectionSaved}
+          />
+        ) : isMetricsView ? (
           <>
             <MetricsDashboard
               metrics={metrics}
@@ -1631,6 +1699,7 @@ export default function App() {
         onNewTask={startNewTask}
         onNewVault={startNewVault}
         onOpenMetrics={() => handleViewChange("jira:metrics")}
+        onOpenSettings={() => handleViewChange("settings:general")}
         onToggleTheme={toggleTheme}
       />
 

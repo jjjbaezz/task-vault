@@ -14,11 +14,20 @@ const {
 const {
   analyzeIssueChangelog,
   buildBoardColumnMap,
-  buildSprintMetricsPayload
+  buildSprintMetricsPayload,
+  setColumnStageOverrides
 } = require("./lib/jira-metrics");
+const {
+  JIRA_ENV_KEYS,
+  normalizeJiraConfig,
+  normalizeSettings,
+  writeEnvFile
+} = require("./lib/settings");
+
+const ENV_PATH = process.env.ENV_FILE || path.join(__dirname, ".env.local");
 
 function loadLocalEnvFile() {
-  const envPath = path.join(__dirname, ".env.local");
+  const envPath = ENV_PATH;
   if (!fsSync.existsSync(envPath)) return;
   const content = fsSync.readFileSync(envPath, "utf8");
   for (const rawLine of content.split(/\r?\n/)) {
@@ -48,10 +57,14 @@ const ROOT = __dirname;
 const CLIENT_DIST_DIR = path.join(ROOT, "client", "dist");
 const PUBLIC_DIR = path.join(ROOT, "public");
 const DATA_DIR = process.env.DATA_DIR || path.join(ROOT, "data");
-const JIRA_BASE_URL = process.env.JIRA_BASE_URL;
-const JIRA_EMAIL = process.env.JIRA_EMAIL;
-const JIRA_API_TOKEN = process.env.JIRA_API_TOKEN;
-const JIRA_BOARD_ID = process.env.JIRA_BOARD_ID;
+
+// Mutable: se actualiza desde Configuración sin reiniciar el servidor.
+const jiraConfig = {
+  baseUrl: (process.env.JIRA_BASE_URL || "").replace(/\/+$/, ""),
+  email: process.env.JIRA_EMAIL || "",
+  apiToken: process.env.JIRA_API_TOKEN || "",
+  boardId: process.env.JIRA_BOARD_ID || ""
+};
 
 let store;
 let data;
@@ -115,13 +128,41 @@ async function parseBody(req) {
   return JSON.parse(raw);
 }
 
+function backupKeep() {
+  return data?.settings?.backups?.keep ?? 30;
+}
+
 async function persistData() {
   await writeDataAtomic(store.dataPath, data);
   writesSinceBackup += 1;
-  if (writesSinceBackup >= 15) {
-    await createBackup(store.dataPath, store.backupsDir);
+  if (writesSinceBackup >= (data.settings?.backups?.everyNChanges ?? 15)) {
+    await createBackup(store.dataPath, store.backupsDir, backupKeep());
     writesSinceBackup = 0;
   }
+}
+
+function applySettings(settings) {
+  setColumnStageOverrides(settings.metrics.columnStages);
+}
+
+function resetJiraCaches({ connection = false } = {}) {
+  jiraBoardColumnMapCache = null;
+  jiraMetricsCache = { expiresAt: 0, payload: null };
+  if (connection) {
+    jiraStoryPointsFieldId = null;
+    jiraStoryPointsFieldResolved = false;
+    jiraMyselfCache = null;
+  }
+}
+
+function publicJiraConfig() {
+  return {
+    baseUrl: jiraConfig.baseUrl,
+    email: jiraConfig.email,
+    boardId: jiraConfig.boardId,
+    hasToken: Boolean(jiraConfig.apiToken),
+    configured: !getJiraConfigError()
+  };
 }
 
 function tagsIndex(source) {
@@ -132,15 +173,15 @@ function tagsIndex(source) {
 }
 
 function getJiraConfigError() {
-  if (!JIRA_BASE_URL || !JIRA_EMAIL || !JIRA_API_TOKEN || !JIRA_BOARD_ID) {
-    return "Missing Jira config. Set JIRA_BASE_URL, JIRA_EMAIL, JIRA_API_TOKEN and JIRA_BOARD_ID.";
+  if (!jiraConfig.baseUrl || !jiraConfig.email || !jiraConfig.apiToken || !jiraConfig.boardId) {
+    return "Falta configurar Jira. Ve a Configuración → Conexión con Jira.";
   }
   return null;
 }
 
-async function jiraRequest(pathname) {
-  const auth = Buffer.from(`${JIRA_EMAIL}:${JIRA_API_TOKEN}`).toString("base64");
-  const response = await fetch(`${JIRA_BASE_URL}${pathname}`, {
+async function jiraRequest(pathname, config = jiraConfig) {
+  const auth = Buffer.from(`${config.email}:${config.apiToken}`).toString("base64");
+  const response = await fetch(`${config.baseUrl}${pathname}`, {
     headers: {
       Accept: "application/json",
       Authorization: `Basic ${auth}`
@@ -154,8 +195,8 @@ async function jiraRequest(pathname) {
 }
 
 function getJiraBrowseUrl(issueKey) {
-  if (!JIRA_BASE_URL || !issueKey) return null;
-  return `${JIRA_BASE_URL.replace(/\/+$/, "")}/browse/${encodeURIComponent(issueKey)}`;
+  if (!jiraConfig.baseUrl || !issueKey) return null;
+  return `${jiraConfig.baseUrl.replace(/\/+$/, "")}/browse/${encodeURIComponent(issueKey)}`;
 }
 
 function mapJiraIssue(issue, storyPointsFieldId = null) {
@@ -181,7 +222,7 @@ async function resolveBoardColumnMap() {
   if (jiraBoardColumnMapCache) return jiraBoardColumnMapCache;
   try {
     const [config, statuses] = await Promise.all([
-      jiraRequest(`/rest/agile/1.0/board/${encodeURIComponent(JIRA_BOARD_ID)}/configuration`),
+      jiraRequest(`/rest/agile/1.0/board/${encodeURIComponent(jiraConfig.boardId)}/configuration`),
       jiraRequest("/rest/api/3/status")
     ]);
     jiraBoardColumnMapCache = buildBoardColumnMap(
@@ -201,7 +242,7 @@ async function resolveJiraMyself() {
     jiraMyselfCache = {
       accountId: profile.accountId || null,
       displayName: profile.displayName || null,
-      emailAddress: profile.emailAddress || JIRA_EMAIL || null
+      emailAddress: profile.emailAddress || jiraConfig.email || null
     };
   } catch {
     jiraMyselfCache = null;
@@ -215,7 +256,7 @@ async function fetchBoardSprints(states = "active,closed") {
   const maxResults = 50;
   for (let page = 0; page < 10; page += 1) {
     const res = await jiraRequest(
-      `/rest/agile/1.0/board/${encodeURIComponent(JIRA_BOARD_ID)}/sprint?state=${encodeURIComponent(
+      `/rest/agile/1.0/board/${encodeURIComponent(jiraConfig.boardId)}/sprint?state=${encodeURIComponent(
         states
       )}&startAt=${startAt}&maxResults=${maxResults}`
     );
@@ -248,7 +289,7 @@ async function fetchSprintIssues(sprintId, storyPointsFieldId, options = {}) {
   const expandParam = includeChangelog ? "&expand=changelog" : "";
   for (let page = 0; page < 5; page += 1) {
     const payload = await jiraRequest(
-      `/rest/agile/1.0/board/${encodeURIComponent(JIRA_BOARD_ID)}/sprint/${encodeURIComponent(
+      `/rest/agile/1.0/board/${encodeURIComponent(jiraConfig.boardId)}/sprint/${encodeURIComponent(
         sprintId
       )}/issue?startAt=${startAt}&maxResults=${maxResults}${expandParam}&fields=${encodeURIComponent(sprintFields)}`
     );
@@ -355,16 +396,109 @@ async function handleApi(req, res, pathname, searchParams) {
         return jsonResponse(res, 400, { error: "Invalid import file format" });
       }
 
-      await createBackup(store.dataPath, store.backupsDir);
-      data = {
-        version: 1,
-        tasks: incoming.tasks.map((item) => normalizeTask(item)),
-        vault: incoming.vault.map((item) => normalizeVaultEntry(item))
-      };
+      // Validar todo antes de tocar el respaldo o los datos vivos
+      const tasks = incoming.tasks.map((item) => normalizeTask(item));
+      const vault = incoming.vault.map((item) => normalizeVaultEntry(item));
+      const settings = incoming.settings
+        ? normalizeSettings(incoming.settings, data.settings)
+        : data.settings;
+
+      await createBackup(store.dataPath, store.backupsDir, backupKeep());
+      data = { version: 1, tasks, vault, settings };
+      applySettings(settings);
+      resetJiraCaches();
       await persistData();
       return jsonResponse(res, 200, { ok: true });
     } catch (error) {
       return jsonResponse(res, 400, { error: error.message });
+    }
+  }
+
+  if (pathname === "/api/settings") {
+    if (req.method === "GET") {
+      return jsonResponse(res, 200, { settings: data.settings, jira: publicJiraConfig() });
+    }
+    if (req.method === "PUT") {
+      try {
+        const body = await parseBody(req);
+        const settings = normalizeSettings(body, data.settings);
+        data.settings = settings;
+        applySettings(settings);
+        resetJiraCaches();
+        await persistData();
+        return jsonResponse(res, 200, { settings, jira: publicJiraConfig() });
+      } catch (error) {
+        return jsonResponse(res, 400, { error: error.message });
+      }
+    }
+  }
+
+  if (req.method === "PUT" && pathname === "/api/settings/jira") {
+    try {
+      const body = await parseBody(req);
+      const next = normalizeJiraConfig(body, jiraConfig);
+      await writeEnvFile(ENV_PATH, {
+        [JIRA_ENV_KEYS.baseUrl]: next.baseUrl,
+        [JIRA_ENV_KEYS.email]: next.email,
+        [JIRA_ENV_KEYS.apiToken]: next.apiToken,
+        [JIRA_ENV_KEYS.boardId]: next.boardId
+      });
+      Object.assign(jiraConfig, next);
+      resetJiraCaches({ connection: true });
+      return jsonResponse(res, 200, { jira: publicJiraConfig() });
+    } catch (error) {
+      return jsonResponse(res, 400, { error: error.message });
+    }
+  }
+
+  if (req.method === "POST" && pathname === "/api/settings/jira/test") {
+    let candidate;
+    try {
+      candidate = normalizeJiraConfig(await parseBody(req), jiraConfig);
+    } catch (error) {
+      return jsonResponse(res, 400, { ok: false, error: error.message });
+    }
+    if (!candidate.baseUrl || !candidate.email || !candidate.apiToken) {
+      return jsonResponse(res, 400, { ok: false, error: "Completa URL, correo y token para probar." });
+    }
+    try {
+      const profile = await jiraRequest("/rest/api/3/myself", candidate);
+      let board = null;
+      if (candidate.boardId) {
+        try {
+          const info = await jiraRequest(
+            `/rest/agile/1.0/board/${encodeURIComponent(candidate.boardId)}`,
+            candidate
+          );
+          board = { id: info.id, name: info.name, type: info.type };
+        } catch (error) {
+          return jsonResponse(res, 200, {
+            ok: false,
+            user: profile.displayName || null,
+            error: `Credenciales válidas, pero no se encontró el tablero ${candidate.boardId}.`
+          });
+        }
+      }
+      return jsonResponse(res, 200, { ok: true, user: profile.displayName || null, board });
+    } catch (error) {
+      return jsonResponse(res, 200, { ok: false, error: error.message });
+    }
+  }
+
+  if (req.method === "GET" && pathname === "/api/jira/board-columns") {
+    const configError = getJiraConfigError();
+    if (configError) {
+      return jsonResponse(res, 400, { error: configError });
+    }
+    try {
+      const [config, statuses] = await Promise.all([
+        jiraRequest(`/rest/agile/1.0/board/${encodeURIComponent(jiraConfig.boardId)}/configuration`),
+        jiraRequest("/rest/api/3/status")
+      ]);
+      const map = buildBoardColumnMap(config?.columnConfig?.columns || [], statuses || []);
+      return jsonResponse(res, 200, { columns: map.columns });
+    } catch (error) {
+      return jsonResponse(res, 502, { error: error.message });
     }
   }
 
@@ -414,7 +548,7 @@ async function handleApi(req, res, pathname, searchParams) {
         sprint = allSprints.find((s) => String(s.id) === String(requestedSprintId)) || null;
       } else {
         const activeSprints = await jiraRequest(
-          `/rest/agile/1.0/board/${encodeURIComponent(JIRA_BOARD_ID)}/sprint?state=active`
+          `/rest/agile/1.0/board/${encodeURIComponent(jiraConfig.boardId)}/sprint?state=active`
         );
         sprint = activeSprints.values?.[0] || null;
       }
@@ -464,7 +598,7 @@ async function handleApi(req, res, pathname, searchParams) {
             String(b.endDate || b.startDate || b.id)
           )
         )
-        .slice(-5);
+        .slice(-data.settings.metrics.closedSprints);
       const active = allSprints.filter((s) => s.state === "active");
       const selectedSprints = [...closed, ...active];
 
@@ -484,7 +618,7 @@ async function handleApi(req, res, pathname, searchParams) {
         sprintEntries
       });
       jiraMetricsCache = {
-        expiresAt: now + 2 * 60 * 1000,
+        expiresAt: now + data.settings.metrics.cacheMinutes * 60 * 1000,
         payload
       };
       return jsonResponse(res, 200, payload);
@@ -630,10 +764,26 @@ async function handleApi(req, res, pathname, searchParams) {
   notFound(res);
 }
 
+function openBrowser(address) {
+  const commands = {
+    darwin: `open "${address}"`,
+    win32: `start "" "${address}"`
+  };
+  const command = commands[process.platform] || `xdg-open "${address}"`;
+  exec(command, () => {});
+}
+
 async function startServer() {
   store = await ensureStore(DATA_DIR);
   data = await readData(store.dataPath);
-  await createBackup(store.dataPath, store.backupsDir);
+  try {
+    data.settings = normalizeSettings(data.settings || {});
+  } catch (error) {
+    console.warn(`Configuración inválida en data.json, usando valores por defecto: ${error.message}`);
+    data.settings = normalizeSettings({});
+  }
+  applySettings(data.settings);
+  await createBackup(store.dataPath, store.backupsDir, backupKeep());
 
   const server = http.createServer(async (req, res) => {
     if (!isAllowedHeaders(req)) {
@@ -652,7 +802,7 @@ async function startServer() {
     const address = `http://${HOST}:${PORT}`;
     console.log(`Local Task Vault running at ${address}`);
     if (!process.env.NO_OPEN) {
-      exec(`open "${address}"`, () => {});
+      openBrowser(address);
     }
   });
 }

@@ -6,6 +6,7 @@ import {
   Moon,
   Plus,
   Search,
+  Settings,
   Sun,
   Zap
 } from "lucide-react";
@@ -25,6 +26,7 @@ interface CommandPaletteProps {
   onNewTask: () => void;
   onNewVault: () => void;
   onOpenMetrics: () => void;
+  onOpenSettings: () => void;
   onToggleTheme: () => void;
 }
 
@@ -33,7 +35,7 @@ interface PaletteItem {
   group: string;
   title: string;
   subtitle?: string;
-  icon: "task" | "jira" | "vault" | "action" | "metrics" | "theme";
+  icon: "task" | "jira" | "vault" | "action" | "metrics" | "settings" | "theme";
   onSelect: () => void;
 }
 
@@ -50,6 +52,7 @@ export function CommandPalette({
   onNewTask,
   onNewVault,
   onOpenMetrics,
+  onOpenSettings,
   onToggleTheme
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
@@ -98,6 +101,17 @@ export function CommandPalette({
         icon: "metrics",
         onSelect: () => {
           onOpenMetrics();
+          onClose();
+        }
+      },
+      {
+        id: "act-settings",
+        group: "Acciones rápidas",
+        title: "Abrir configuración",
+        subtitle: "Jira, columnas del tablero, métricas y respaldos",
+        icon: "settings",
+        onSelect: () => {
+          onOpenSettings();
           onClose();
         }
       },
@@ -176,7 +190,7 @@ export function CommandPalette({
       }));
 
     return [...quickActions, ...taskItems, ...jiraItems, ...vaultItems];
-  }, [query, tasks, jiraIssues, vault, theme, onClose, onNewTask, onNewVault, onOpenMetrics, onSelectJira, onSelectTask, onSelectVault, onToggleTheme]);
+  }, [query, tasks, jiraIssues, vault, theme, onClose, onNewTask, onNewVault, onOpenMetrics, onOpenSettings, onSelectJira, onSelectTask, onSelectVault, onToggleTheme]);
 
   useEffect(() => {
     setActiveIndex(0);
@@ -215,6 +229,8 @@ export function CommandPalette({
         return <BookOpen className="h-4 w-4 text-emerald-500" />;
       case "metrics":
         return <BarChart3 className="h-4 w-4 text-indigo-500" />;
+      case "settings":
+        return <Settings className="h-4 w-4 text-[var(--muted)]" />;
       case "theme":
         return theme === "dark" ? <Sun className="h-4 w-4 text-amber-400" /> : <Moon className="h-4 w-4 text-indigo-500" />;
       default:
