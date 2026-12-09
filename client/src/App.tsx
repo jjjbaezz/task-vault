@@ -1,0 +1,1667 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  BarChart3,
+  BookOpen,
+  CalendarCheck2,
+  CheckCircle2,
+  ChevronRight,
+  Download,
+  Moon,
+  Plus,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  Star,
+  Sun,
+  Upload,
+  User,
+  X,
+  Zap
+} from "lucide-react";
+import type {
+  JiraIssue,
+  JiraIssueDetail,
+  JiraMetricsPayload,
+  JiraSprint,
+  JiraUser,
+  Selection,
+  Task,
+  ToastItem,
+  VaultEntry,
+  ViewKey
+} from "./types";
+import { api } from "./lib/api";
+import {
+  cn,
+  daysRemaining,
+  getInitials,
+  getJiraPrioritySignal,
+  getJiraStatusCategory,
+  getJiraTypeCategory,
+  getStoryPointsValue,
+  sortJiraIssues,
+  sortTasks,
+  todayString,
+  VAULT_TYPE_LABELS
+} from "./lib/utils";
+import { CommandPalette } from "./components/CommandPalette";
+import { DetailPanel } from "./components/DetailPanel";
+import { MetricsDashboard } from "./components/MetricsDashboard";
+import { OverlayDropdown, type DropdownOption } from "./components/OverlayDropdown";
+import { SwipeTaskCard } from "./components/SwipeTaskCard";
+
+const TASK_TITLES: Record<string, string> = {
+  "operational-today": "Operativas · Hoy",
+  "operational-overdue": "Operativas · Atrasadas",
+  "operational-priority": "Operativas · Por prioridad",
+  "operational-all": "Operativas · Todas",
+  "operational-done": "Operativas · Hechas"
+};
+
+const VAULT_TITLES: Record<string, string> = {
+  favorites: "Bóveda · Favoritos",
+  all: "Bóveda · Todas",
+  link: "Bóveda · Enlaces",
+  access: "Bóveda · Accesos",
+  runbook: "Bóveda · Pasos",
+  command: "Bóveda · Comandos",
+  note: "Bóveda · Notas"
+};
+
+const TASK_FILTERS: Array<{ view: ViewKey; label: string }> = [
+  { view: "tasks:operational-today", label: "Hoy" },
+  { view: "tasks:operational-overdue", label: "Atrasadas" },
+  { view: "tasks:operational-priority", label: "Prioridad" },
+  { view: "tasks:operational-all", label: "Todas" },
+  { view: "tasks:operational-done", label: "Hechas" }
+];
+
+const VAULT_FILTERS: Array<{ view: ViewKey; label: string }> = [
+  { view: "vault:all", label: "Todas" },
+  { view: "vault:favorites", label: "Favoritos" },
+  { view: "vault:link", label: "Enlaces" },
+  { view: "vault:access", label: "Accesos" },
+  { view: "vault:runbook", label: "Pasos" },
+  { view: "vault:command", label: "Comandos" },
+  { view: "vault:note", label: "Notas" }
+];
+
+const TYPE_FILTER_OPTIONS: DropdownOption[] = [
+  { key: "all", label: "Todos" },
+  { key: "story", label: "Historias" },
+  { key: "task", label: "Tasks" },
+  { key: "bug", label: "Bugs" }
+];
+
+function isTypingTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return target.isContentEditable || tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+}
+
+function resolveInitialTheme(): "light" | "dark" {
+  const saved = localStorage.getItem("task-vault-theme");
+  if (saved === "light" || saved === "dark") return saved;
+  return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
+
+export default function App() {
+  const [theme, setTheme] = useState<"light" | "dark">(resolveInitialTheme);
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [vault, setVault] = useState<VaultEntry[]>([]);
+  const [dataError, setDataError] = useState<string | null>(null);
+
+  const [view, setView] = useState<ViewKey>("tasks:operational-today");
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({
+    tasks: true,
+    jira: true,
+    vault: false
+  });
+  const [search, setSearch] = useState("");
+  const [paletteOpen, setPaletteOpen] = useState(false);
+
+  const [selection, setSelection] = useState<Selection | null>(null);
+  const [draftTask, setDraftTask] = useState<Partial<Task> | null>(null);
+  const [draftVault, setDraftVault] = useState<Partial<VaultEntry> | null>(null);
+
+  // Jira state
+  const [jiraLoaded, setJiraLoaded] = useState(false);
+  const [jiraLoading, setJiraLoading] = useState(false);
+  const [jiraError, setJiraError] = useState<string | null>(null);
+  const [jiraSprint, setJiraSprint] = useState<JiraSprint | null>(null);
+  const [jiraSprints, setJiraSprints] = useState<JiraSprint[]>([]);
+  const [selectedSprintId, setSelectedSprintId] = useState<number | null>(null);
+  const [jiraUser, setJiraUser] = useState<JiraUser | null>(null);
+  const [jiraIssues, setJiraIssues] = useState<JiraIssue[]>([]);
+  const [jiraAssigneeFilter, setJiraAssigneeFilter] = useState("all");
+  const [jiraTypeFilter, setJiraTypeFilter] = useState("all");
+  const [jiraDetails, setJiraDetails] = useState<Record<string, JiraIssueDetail>>({});
+  const [jiraDetailLoading, setJiraDetailLoading] = useState(false);
+
+  // Jira metrics state
+  const [metrics, setMetrics] = useState<JiraMetricsPayload | null>(null);
+  const [metricsLoading, setMetricsLoading] = useState(false);
+  const [metricsError, setMetricsError] = useState<string | null>(null);
+
+  // Editor resizer width
+  const [editorWidth, setEditorWidth] = useState<number>(() => {
+    const persisted = Number(localStorage.getItem("task-vault-editor-width"));
+    return Number.isFinite(persisted) && persisted >= 300 && persisted <= 720 ? persisted : 380;
+  });
+
+  // Toasts
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const importInputRef = useRef<HTMLInputElement>(null);
+  const layoutRef = useRef<HTMLDivElement>(null);
+
+  const notify = useCallback((message: string, variant: ToastItem["variant"] = "info") => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    setToasts((prev) => [...prev, { id, message, variant }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((item) => item.id !== id));
+    }, 2800);
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem("task-vault-theme", theme);
+  }, [theme]);
+
+  const toggleTheme = useCallback(() => {
+    setTheme((prev) => {
+      const next = prev === "dark" ? "light" : "dark";
+      notify(next === "dark" ? "Tema oscuro activado" : "Tema claro activado", "info");
+      return next;
+    });
+  }, [notify]);
+
+  const loadData = useCallback(async () => {
+    try {
+      const payload = await api.getData();
+      setTasks(payload.tasks || []);
+      setVault(payload.vault || []);
+      setDataError(null);
+    } catch (err) {
+      setDataError(err instanceof Error ? err.message : "Error cargando datos");
+    }
+  }, []);
+
+  const loadJiraSprintsList = useCallback(async () => {
+    try {
+      const res = await api.getJiraSprints();
+      setJiraSprints(res.sprints || []);
+    } catch {}
+  }, []);
+
+  const loadJiraSprint = useCallback(
+    async (sprintId?: number | null, showFeedback = false) => {
+      setJiraLoading(true);
+      setJiraError(null);
+      try {
+        const res = await api.getJiraSprint(sprintId);
+        setJiraLoaded(true);
+        setJiraSprint(res.sprint);
+        setSelectedSprintId(res.sprint?.id ?? null);
+        if (res.user) setJiraUser(res.user);
+        setJiraIssues(sortJiraIssues(res.issues || []));
+        if (showFeedback) {
+          notify("Sprint actualizado desde Jira", "success");
+        }
+      } catch (err) {
+        setJiraLoaded(true);
+        const msg = err instanceof Error ? err.message : "Error consultando Jira";
+        setJiraError(msg);
+        setJiraIssues([]);
+        if (showFeedback) notify(msg, "error");
+      } finally {
+        setJiraLoading(false);
+      }
+    },
+    [notify]
+  );
+
+  const loadJiraMetrics = useCallback(
+    async (refresh = false) => {
+      setMetricsLoading(true);
+      setMetricsError(null);
+      try {
+        const payload = await api.getJiraMetrics(refresh);
+        setMetrics(payload);
+        if (payload.user) setJiraUser(payload.user);
+        if (refresh) notify("Métricas actualizadas desde Jira", "success");
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Error cargando métricas";
+        setMetricsError(msg);
+        if (refresh) notify(msg, "error");
+      } finally {
+        setMetricsLoading(false);
+      }
+    },
+    [notify]
+  );
+
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
+
+  // Fetch Jira issue detail when selected
+  useEffect(() => {
+    if (selection?.kind !== "jira") return;
+    const key = selection.id;
+    if (jiraDetails[key]) return;
+    let active = true;
+    setJiraDetailLoading(true);
+    api
+      .getJiraIssue(key)
+      .then((detail) => {
+        if (!active) return;
+        setJiraDetails((prev) => ({ ...prev, [key]: detail }));
+      })
+      .catch((err) => {
+        if (!active) return;
+        notify(`Error al cargar ${key}: ${err instanceof Error ? err.message : ""}`, "error");
+      })
+      .finally(() => {
+        if (active) setJiraDetailLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [selection, jiraDetails, notify]);
+
+  const startNewTask = useCallback(() => {
+    setDraftVault(null);
+    setDraftTask({
+      title: "",
+      priority: "medium",
+      status: "todo",
+      dueDate: null,
+      project: "",
+      jiraIssueKey: null,
+      workType: "operativa",
+      tags: [],
+      notes: ""
+    });
+    setSelection({ kind: "task", id: null });
+    if (view === "jira:metrics") {
+      setView("tasks:operational-all");
+    }
+  }, [view]);
+
+  const startNewVault = useCallback(() => {
+    setDraftTask(null);
+    setDraftVault({
+      title: "",
+      type: "note",
+      content: "",
+      tags: [],
+      meta: {},
+      favorite: false
+    });
+    setSelection({ kind: "vault", id: null });
+    if (view === "jira:metrics") {
+      setView("vault:all");
+    }
+  }, [view]);
+
+  // Keyboard shortcuts
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const hasModifier = event.metaKey || event.ctrlKey || event.altKey;
+      const typing = isTypingTarget(event.target);
+
+      if ((event.key.toLowerCase() === "k" && (event.metaKey || event.ctrlKey)) || (event.key === "/" && !hasModifier && !typing)) {
+        event.preventDefault();
+        setPaletteOpen(true);
+        return;
+      }
+      if (!hasModifier && !typing && event.key.toLowerCase() === "n") {
+        event.preventDefault();
+        startNewTask();
+      }
+      if (!hasModifier && !typing && event.key.toLowerCase() === "v") {
+        event.preventDefault();
+        startNewVault();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [startNewTask, startNewVault]);
+
+  const handleViewChange = useCallback(
+    (nextView: ViewKey) => {
+      setSearch("");
+      setView(nextView);
+      setSelection(null);
+      setDraftTask(null);
+      setDraftVault(null);
+      const [scope] = nextView.split(":");
+      setOpenGroups((prev) => ({ ...prev, [scope]: true }));
+
+      if (nextView === "jira:sprint") {
+        if (!jiraLoaded) {
+          loadJiraSprint(null, false);
+        }
+        if (!jiraSprints.length) {
+          loadJiraSprintsList();
+        }
+      } else if (nextView === "jira:metrics") {
+        if (!metrics) {
+          loadJiraMetrics(false);
+        }
+      }
+    },
+    [jiraLoaded, jiraSprints.length, loadJiraMetrics, loadJiraSprint, loadJiraSprintsList, metrics]
+  );
+
+  // Operational tasks helpers
+  const operationalTasks = useMemo(
+    () => tasks.filter((t) => (t.workType || "operativa") === "operativa"),
+    [tasks]
+  );
+
+  const getTasksByMode = useCallback(
+    (mode: string) => {
+      const today = todayString();
+      let items = operationalTasks;
+      if (mode === "operational-today") {
+        items = items.filter(
+          (item) =>
+            item.status !== "done" &&
+            ((item.dueDate && item.dueDate <= today) ||
+              (!item.dueDate && item.priority === "urgent"))
+        );
+      } else if (mode === "operational-overdue") {
+        items = items.filter(
+          (item) => item.status !== "done" && Boolean(item.dueDate && item.dueDate < today)
+        );
+      } else if (mode === "operational-done") {
+        items = items.filter((item) => item.status === "done");
+      } else {
+        items = items.filter((item) => item.status !== "done");
+      }
+      return sortTasks(items);
+    },
+    [operationalTasks]
+  );
+
+  const getVaultByMode = useCallback(
+    (mode: string) => {
+      let items = vault;
+      if (mode === "favorites") {
+        items = items.filter((v) => v.favorite);
+      } else if (mode !== "all") {
+        items = items.filter((v) => v.type === mode);
+      }
+      return [...items].sort((a, b) => {
+        if (a.favorite !== b.favorite) return a.favorite ? -1 : 1;
+        return (b.lastUsedAt || "").localeCompare(a.lastUsedAt || "");
+      });
+    },
+    [vault]
+  );
+
+  const navCounts = useMemo<Record<ViewKey, number | string>>(
+    () => ({
+      "tasks:operational-today": getTasksByMode("operational-today").length,
+      "tasks:operational-overdue": getTasksByMode("operational-overdue").length,
+      "tasks:operational-priority": getTasksByMode("operational-priority").length,
+      "tasks:operational-all": getTasksByMode("operational-all").length,
+      "tasks:operational-done": getTasksByMode("operational-done").length,
+      "jira:sprint": jiraLoaded ? jiraIssues.length : "—",
+      "jira:metrics": metrics?.history.length ? `${metrics.history.length}S` : "KPI",
+      "vault:all": getVaultByMode("all").length,
+      "vault:favorites": getVaultByMode("favorites").length,
+      "vault:link": getVaultByMode("link").length,
+      "vault:access": getVaultByMode("access").length,
+      "vault:runbook": getVaultByMode("runbook").length,
+      "vault:command": getVaultByMode("command").length,
+      "vault:note": getVaultByMode("note").length
+    }),
+    [getTasksByMode, getVaultByMode, jiraIssues.length, jiraLoaded, metrics?.history.length]
+  );
+
+  const filteredJiraIssues = useMemo(() => {
+    return jiraIssues.filter((issue) => {
+      let assigneeOk = true;
+      if (jiraAssigneeFilter === "__unassigned__") {
+        assigneeOk = !issue.assignee || issue.assignee === "Sin asignar";
+      } else if (jiraAssigneeFilter !== "all") {
+        assigneeOk = issue.assignee === jiraAssigneeFilter;
+      }
+
+      let typeOk = true;
+      const cat = getJiraTypeCategory(issue.issueType);
+      if (jiraTypeFilter !== "all") {
+        typeOk = cat === jiraTypeFilter;
+      }
+      return assigneeOk && typeOk;
+    });
+  }, [jiraIssues, jiraAssigneeFilter, jiraTypeFilter]);
+
+  const assigneeOptions = useMemo<DropdownOption[]>(() => {
+    const names = [...new Set(jiraIssues.map((i) => i.assignee || "Sin asignar"))].sort((a, b) =>
+      a.localeCompare(b)
+    );
+    return [
+      { key: "all", label: "Todas las personas" },
+      ...names.map((name) =>
+        name === "Sin asignar"
+          ? { key: "__unassigned__", label: "Sin asignar" }
+          : { key: name, label: name }
+      )
+    ];
+  }, [jiraIssues]);
+
+  const sprintDropdownOptions = useMemo<DropdownOption[]>(() => {
+    if (!jiraSprints.length) {
+      return jiraSprint
+        ? [
+            {
+              key: String(jiraSprint.id),
+              label: jiraSprint.name,
+              badge: jiraSprint.state === "active" ? "Activo" : jiraSprint.state
+            }
+          ]
+        : [];
+    }
+    return jiraSprints.map((s) => ({
+      key: String(s.id),
+      label: s.name,
+      badge: s.state === "active" ? "Activo" : s.state === "future" ? "Futuro" : "Cerrado"
+    }));
+  }, [jiraSprints, jiraSprint]);
+
+  const myDisplayName = jiraUser?.displayName || null;
+  const isMyFilterActive = Boolean(myDisplayName && jiraAssigneeFilter === myDisplayName);
+
+  // Global search results
+  const searchResults = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return [];
+    const matchedTasks = tasks
+      .filter((t) =>
+        `${t.title} ${t.notes} ${t.project} ${t.jiraIssueKey || ""} ${t.tags.join(" ")}`
+          .toLowerCase()
+          .includes(q)
+      )
+      .map((item) => ({ kind: "task" as const, item }));
+    const matchedJira = jiraIssues
+      .filter((j) =>
+        `${j.key} ${j.summary} ${j.status} ${j.assignee} ${j.issueType}`.toLowerCase().includes(q)
+      )
+      .map((item) => ({ kind: "jira" as const, item }));
+    const matchedVault = vault
+      .filter((v) =>
+        `${v.title} ${v.content} ${v.type} ${v.tags.join(" ")}`.toLowerCase().includes(q)
+      )
+      .map((item) => ({ kind: "vault" as const, item }));
+    return [...matchedTasks, ...matchedJira, ...matchedVault];
+  }, [search, tasks, jiraIssues, vault]);
+
+  // CRUD handlers
+  const handleToggleTaskStatus = async (task: Task) => {
+    const nextStatus = task.status === "done" ? "todo" : "done";
+    try {
+      await api.updateTask(task.id, { ...task, status: nextStatus });
+      notify(nextStatus === "done" ? "Tarea marcada como hecha" : "Tarea reabierta", "success");
+      await loadData();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Error actualizando tarea", "error");
+    }
+  };
+
+  const handleSaveTask = async (id: string | null, payload: Partial<Task>) => {
+    try {
+      if (id) {
+        await api.updateTask(id, payload);
+        setSelection({ kind: "task", id });
+        notify("Tarea actualizada", "success");
+      } else {
+        const created = await api.createTask(payload);
+        setDraftTask(null);
+        setSelection({ kind: "task", id: created.id });
+        notify("Tarea creada", "success");
+      }
+      await loadData();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "No se pudo guardar", "error");
+    }
+  };
+
+  const handleDeleteTask = async (task: Task) => {
+    try {
+      await api.deleteTask(task.id);
+      if (selection?.kind === "task" && selection.id === task.id) {
+        setSelection(null);
+        setDraftTask(null);
+      }
+      notify("Tarea eliminada", "info");
+      await loadData();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Error eliminando tarea", "error");
+    }
+  };
+
+  const handleSaveVault = async (id: string | null, payload: Partial<VaultEntry>) => {
+    try {
+      if (id) {
+        await api.updateVault(id, payload);
+        setSelection({ kind: "vault", id });
+        notify("Entrada actualizada", "success");
+      } else {
+        const created = await api.createVault(payload);
+        setDraftVault(null);
+        setSelection({ kind: "vault", id: created.id });
+        notify("Entrada guardada en bóveda", "success");
+      }
+      await loadData();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Error guardando entrada", "error");
+    }
+  };
+
+  const handleDeleteVault = async (entry: VaultEntry) => {
+    try {
+      await api.deleteVault(entry.id);
+      if (selection?.kind === "vault" && selection.id === entry.id) {
+        setSelection(null);
+        setDraftVault(null);
+      }
+      notify("Entrada eliminada", "info");
+      await loadData();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Error eliminando entrada", "error");
+    }
+  };
+
+  const handleMarkVaultUsed = async (entry: VaultEntry) => {
+    try {
+      await api.updateVault(entry.id, { ...entry, lastUsedAt: new Date().toISOString() });
+      await loadData();
+    } catch {}
+  };
+
+  const handleCreateTaskFromJira = async (issue: JiraIssue) => {
+    try {
+      const created = await api.createTask({
+        title: `Seguimiento operativo · ${issue.key}`,
+        notes: `Historia: ${issue.summary}`,
+        priority: "medium",
+        status: "todo",
+        dueDate: null,
+        project: jiraSprint?.name || "Sprint",
+        tags: ["operativa", "jira"],
+        workType: "operativa",
+        jiraIssueKey: issue.key
+      });
+      setView("tasks:operational-all");
+      setDraftTask(null);
+      setSelection({ kind: "task", id: created.id });
+      notify(`Tarea operativa creada para ${issue.key}`, "success");
+      await loadData();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "No se pudo crear la tarea", "error");
+    }
+  };
+
+  const handleRefreshJiraDetail = async (key: string) => {
+    setJiraDetailLoading(true);
+    try {
+      const detail = await api.getJiraIssue(key);
+      setJiraDetails((prev) => ({ ...prev, [key]: detail }));
+      notify(`Detalle de ${key} actualizado`, "success");
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Error actualizando detalle", "error");
+    } finally {
+      setJiraDetailLoading(false);
+    }
+  };
+
+  const handleImportFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    const raw = await file.text();
+    if (!confirm("Se reemplazarán los datos actuales. ¿Continuar?")) {
+      event.target.value = "";
+      return;
+    }
+    try {
+      await api.importData(raw);
+      event.target.value = "";
+      setSelection(null);
+      notify("Respaldo importado correctamente", "success");
+      await loadData();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Error importando archivo", "error");
+    }
+  };
+
+  // Resizer drag logic (drag left widens editor, drag right narrows)
+  const handleResizerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (window.matchMedia("(max-width: 1024px)").matches) return;
+    event.preventDefault();
+    document.body.classList.add("is-resizing");
+    const startX = event.clientX;
+    const startWidth = editorWidth;
+
+    const onMove = (moveEvent: PointerEvent) => {
+      const layoutWidth = layoutRef.current?.clientWidth || window.innerWidth;
+      const maxAllowed = Math.max(300, Math.min(720, layoutWidth - 236 - 8 - 340));
+      const next = Math.max(300, Math.min(maxAllowed, startWidth + (startX - moveEvent.clientX)));
+      setEditorWidth(next);
+      localStorage.setItem("task-vault-editor-width", String(Math.round(next)));
+    };
+
+    const onUp = () => {
+      document.body.classList.remove("is-resizing");
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
+  // Resolve active detail entity
+  const selectedTask =
+    selection?.kind === "task"
+      ? selection.id === null
+        ? draftTask
+        : tasks.find((t) => t.id === selection.id) || null
+      : null;
+
+  const selectedVault =
+    selection?.kind === "vault"
+      ? selection.id === null
+        ? draftVault
+        : vault.find((v) => v.id === selection.id) || null
+      : null;
+
+  const selectedJiraIssue =
+    selection?.kind === "jira"
+      ? jiraIssues.find((i) => i.key === selection.id) ||
+        metrics?.history
+          .flatMap((h) => h.issues || [])
+          .find((i) => i.key === selection.id) ||
+        null
+      : null;
+
+  const detailMode: "empty" | "task" | "vault" | "jira" = selectedTask
+    ? "task"
+    : selectedVault
+      ? "vault"
+      : selectedJiraIssue
+        ? "jira"
+        : "empty";
+
+  const [scope, mode] = view.split(":");
+  const isMetricsView = view === "jira:metrics" && !search.trim();
+
+  const currentTasks = scope === "tasks" ? getTasksByMode(mode) : [];
+  const currentVault = scope === "vault" ? getVaultByMode(mode) : [];
+
+  const listHeaderTitle = search.trim()
+    ? `Búsqueda: "${search.trim()}"`
+    : scope === "tasks"
+      ? TASK_TITLES[mode]
+      : scope === "jira"
+        ? jiraSprint
+          ? `Sprint · ${jiraSprint.name}`
+          : "Sprint (Jira)"
+        : VAULT_TITLES[mode];
+
+  const listCountText = search.trim()
+    ? `${searchResults.length}`
+    : scope === "tasks"
+      ? `${currentTasks.length}`
+      : scope === "jira"
+        ? jiraLoading
+          ? "…"
+          : filteredJiraIssues.length === jiraIssues.length
+            ? `${jiraIssues.length}`
+            : `${filteredJiraIssues.length} de ${jiraIssues.length}`
+        : `${currentVault.length}`;
+
+  const renderJiraCard = (issue: JiraIssue) => {
+    const active = selection?.kind === "jira" && selection.id === issue.key;
+    const level = getJiraPrioritySignal(issue.priority);
+    const typeCat = getJiraTypeCategory(issue.issueType);
+    const statusCat = getJiraStatusCategory(issue.status);
+    const sp = getStoryPointsValue(issue.storyPoints);
+
+    const accentBar =
+      level === "high"
+        ? "bg-red-500"
+        : level === "medium"
+          ? "bg-amber-500"
+          : level === "low"
+            ? "bg-emerald-500"
+            : "bg-slate-400";
+
+    const signalDot =
+      level === "high"
+        ? "bg-red-500 shadow-[0_0_0_3px_rgba(239,68,68,0.22)]"
+        : level === "medium"
+          ? "bg-amber-500 shadow-[0_0_0_3px_rgba(245,158,11,0.22)]"
+          : level === "low"
+            ? "bg-emerald-500 shadow-[0_0_0_3px_rgba(34,197,94,0.22)]"
+            : "bg-slate-400";
+
+    const typeClass =
+      typeCat === "bug"
+        ? "border-red-500/30 bg-red-500/10 text-red-600 dark:text-red-400"
+        : typeCat === "story"
+          ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+          : "border-blue-500/30 bg-blue-500/10 text-blue-600 dark:text-blue-400";
+
+    const statusClass =
+      statusCat === "done"
+        ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-600 dark:text-emerald-400"
+        : statusCat === "progress"
+          ? "border-[var(--primary-border)] bg-[var(--primary-soft)] text-[var(--primary)]"
+          : statusCat === "waiting"
+            ? "border-amber-500/35 bg-amber-500/12 text-amber-700 dark:text-amber-300"
+            : "border-[var(--line)] bg-[var(--panel-soft)] text-[var(--text-secondary)]";
+
+    const prioClass =
+      level === "high"
+        ? "border-red-500/35 bg-red-500/12 text-red-600 dark:text-red-400"
+        : level === "medium"
+          ? "border-amber-500/35 bg-amber-500/12 text-amber-700 dark:text-amber-300"
+          : level === "low"
+            ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+            : "border-[var(--line)] bg-[var(--panel-soft)] text-[var(--muted)]";
+
+    return (
+      <button
+        key={issue.key}
+        type="button"
+        onClick={() => {
+          setDraftTask(null);
+          setDraftVault(null);
+          setSelection({ kind: "jira", id: issue.key });
+        }}
+        className={cn(
+          "relative w-full shrink-0 overflow-hidden rounded-xl border bg-[var(--card-bg)] py-3.5 pl-4 pr-3.5 text-left shadow-sm transition hover:bg-[var(--card-hover)]",
+          active
+            ? "border-[var(--primary)] bg-[color-mix(in_srgb,var(--card-bg)_92%,var(--primary)_8%)] ring-1 ring-[var(--primary)] shadow-md"
+            : "border-[var(--line)] hover:border-[var(--line-strong)] hover:shadow-md"
+        )}
+      >
+        <span className={cn("absolute inset-y-0 left-0 w-1", accentBar)} aria-hidden="true" />
+
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <div className="font-mono text-[11px] font-bold text-[var(--primary)]">{issue.key}</div>
+            <div className="mt-0.5 line-clamp-2 text-[14px] font-semibold leading-snug text-[var(--text)]">
+              {issue.summary}
+            </div>
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+            <span
+              className={cn(
+                "rounded-md border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider",
+                typeClass
+              )}
+            >
+              {issue.issueType || "Issue"}
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className={cn("h-2 w-2 rounded-full", signalDot)} />
+              <span
+                className={cn(
+                  "rounded-md border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider",
+                  prioClass
+                )}
+              >
+                {issue.priority || "Sin prioridad"}
+              </span>
+            </span>
+          </div>
+        </div>
+
+        <div className="mt-2.5 flex items-center justify-between gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span
+              className={cn(
+                "rounded-md border px-2 py-0.5 text-[10.5px] font-bold uppercase tracking-wide",
+                statusClass
+              )}
+            >
+              {issue.status || "Sin estado"}
+            </span>
+            <span className="rounded-md border border-blue-500/35 bg-blue-500/12 px-2 py-0.5 text-[10.5px] font-bold text-blue-600 dark:text-blue-400">
+              {sp === null ? "— SP" : `${sp} SP`}
+            </span>
+          </div>
+
+          <span className="inline-flex max-w-[220px] items-center gap-1.5 text-[var(--muted)]">
+            <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-[var(--primary-border)] bg-[var(--primary-soft)] text-[9.5px] font-bold text-[var(--primary)]">
+              {getInitials(issue.assignee)}
+            </span>
+            <span className="truncate text-[12px] font-medium">{issue.assignee || "Sin asignar"}</span>
+          </span>
+        </div>
+      </button>
+    );
+  };
+
+  const renderVaultCard = (entry: VaultEntry) => {
+    const active = selection?.kind === "vault" && selection.id === entry.id;
+    const preview = (entry.meta?.url || entry.content || "").replace(/\s+/g, " ").trim();
+    return (
+      <button
+        key={entry.id}
+        type="button"
+        onClick={() => {
+          setDraftTask(null);
+          setDraftVault(null);
+          setSelection({ kind: "vault", id: entry.id });
+        }}
+        className={cn(
+          "relative w-full shrink-0 overflow-hidden rounded-xl border bg-[var(--card-bg)] py-3.5 pl-4 pr-3.5 text-left shadow-sm transition hover:bg-[var(--card-hover)]",
+          active
+            ? "border-[var(--primary)] bg-[color-mix(in_srgb,var(--card-bg)_92%,var(--primary)_8%)] ring-1 ring-[var(--primary)] shadow-md"
+            : "border-[var(--line)] hover:border-[var(--line-strong)] hover:shadow-md"
+        )}
+      >
+        <span className="absolute inset-y-0 left-0 w-1 bg-[var(--primary)]/60" aria-hidden="true" />
+        <div className="flex items-start justify-between gap-3">
+          <span className="line-clamp-1 text-[14px] font-semibold text-[var(--text)]">
+            {entry.title}
+          </span>
+          <span className="inline-flex shrink-0 items-center gap-1.5">
+            <span className="rounded-md border border-[var(--line)] bg-[var(--panel-soft)] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+              {VAULT_TYPE_LABELS[entry.type] || entry.type}
+            </span>
+            {entry.favorite && <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-400" />}
+          </span>
+        </div>
+        {preview && (
+          <div className="mt-1 truncate text-xs text-[var(--muted)]">{preview}</div>
+        )}
+        <div className="mt-2 truncate text-[11.5px] text-[var(--muted)]">
+          {entry.tags.length ? entry.tags.map((t) => `#${t}`).join("  ") : "Sin etiquetas"}
+        </div>
+      </button>
+    );
+  };
+
+  const sprintDaysLeft = daysRemaining(jiraSprint?.endDate);
+
+  return (
+    <div className="flex h-full flex-col overflow-hidden bg-[var(--bg)] text-[var(--text)]">
+      {/* Topbar */}
+      <header className="z-30 grid h-[60px] shrink-0 grid-cols-[236px_minmax(200px,1fr)_auto] items-center gap-3.5 border-b border-[var(--line)] bg-[var(--chrome)] px-4 max-lg:grid-cols-[auto_1fr_auto]">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[var(--primary)] to-indigo-500 text-white shadow-md shadow-blue-500/25">
+            <ShieldCheck className="h-[18px] w-[18px]" />
+          </div>
+          <div className="min-w-0">
+            <div className="truncate text-[14.5px] font-bold leading-tight tracking-tight">
+              Task Vault
+            </div>
+            <div className="hidden truncate text-[11px] text-[var(--muted)] lg:block">
+              Local · Privado · Jira
+            </div>
+          </div>
+        </div>
+
+        <div className="relative flex w-full max-w-xl items-center">
+          <Search className="pointer-events-none absolute left-3 h-4 w-4 text-[var(--muted)]" />
+          <input
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Filtrar lista o pulsa ⌘K para búsqueda rápida..."
+            className="h-9 w-full rounded-xl border border-[var(--line)] bg-[var(--panel-soft)] pl-9 pr-14 text-[13px] text-[var(--text)] placeholder:text-[var(--muted)] transition focus:border-[var(--primary)] focus:bg-[var(--panel)] focus:outline-none focus:ring-2 focus:ring-[var(--primary)]/25"
+          />
+          <button
+            type="button"
+            onClick={() => setPaletteOpen(true)}
+            className="absolute right-2 rounded-md border border-[var(--line)] bg-[var(--panel)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--muted)] transition hover:border-[var(--line-strong)] hover:text-[var(--text)]"
+            title="Abrir paleta de comandos (⌘K)"
+          >
+            ⌘K
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={startNewTask}
+            title="Nueva tarea operativa (N)"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-gradient-to-b from-[var(--primary)] to-[var(--primary-strong)] px-3 text-xs font-semibold text-white shadow-sm shadow-blue-600/25 transition hover:brightness-110"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>Tarea</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={startNewVault}
+            title="Nueva entrada en bóveda (V)"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--line-strong)] bg-[var(--panel-soft)] px-2.5 text-xs font-medium text-[var(--text)] transition hover:bg-[var(--card-hover)]"
+          >
+            <BookOpen className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Bóveda</span>
+          </button>
+
+          <div className="mx-1 h-5 w-px bg-[var(--line)]" />
+
+          <button
+            type="button"
+            onClick={() => {
+              window.location.href = "/api/export";
+              notify("Exportando respaldo JSON...", "info");
+            }}
+            title="Exportar respaldo JSON"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-xs font-medium text-[var(--muted)] transition hover:bg-[var(--panel-soft)] hover:text-[var(--text)]"
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span className="hidden xl:inline">Exportar</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => importInputRef.current?.click()}
+            title="Importar respaldo JSON"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-xs font-medium text-[var(--muted)] transition hover:bg-[var(--panel-soft)] hover:text-[var(--text)]"
+          >
+            <Upload className="h-3.5 w-3.5" />
+            <span className="hidden xl:inline">Importar</span>
+          </button>
+          <input
+            ref={importInputRef}
+            type="file"
+            accept="application/json"
+            onChange={handleImportFile}
+            className="hidden"
+          />
+
+          <button
+            type="button"
+            onClick={toggleTheme}
+            title={theme === "dark" ? "Cambiar a tema claro" : "Cambiar a tema oscuro"}
+            aria-label="Cambiar tema"
+            className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--muted)] transition hover:bg-[var(--panel-soft)] hover:text-[var(--text)]"
+          >
+            {theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+          </button>
+        </div>
+      </header>
+
+      {/* Main Workspace */}
+      <div ref={layoutRef} className="flex min-h-0 flex-1 overflow-hidden">
+        {/* Sidebar */}
+        <aside className="flex w-[236px] shrink-0 flex-col overflow-y-auto border-r border-[var(--line)] bg-[var(--chrome)] px-2.5 py-3.5 max-lg:w-[200px]">
+          <div className="px-2.5 pb-2.5 text-[10.5px] font-bold uppercase tracking-widest text-[var(--muted)]">
+            Espacio de trabajo
+          </div>
+
+          {/* Group: Operativas */}
+          <div className="mb-1.5">
+            <button
+              type="button"
+              onClick={() => setOpenGroups((g) => ({ ...g, tasks: !g.tasks }))}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] font-semibold text-[var(--text-secondary)] transition hover:bg-[var(--panel-soft)] hover:text-[var(--text)]"
+            >
+              <CalendarCheck2 className="h-4 w-4 text-[var(--primary)]" />
+              <span>Operativas</span>
+              <ChevronRight
+                className={cn(
+                  "ml-auto h-3.5 w-3.5 text-[var(--muted)] transition-transform",
+                  openGroups.tasks && "rotate-90"
+                )}
+              />
+            </button>
+            {openGroups.tasks && (
+              <div className="mt-0.5 grid gap-0.5 pl-2.5">
+                {TASK_FILTERS.map((item) => {
+                  const active = view === item.view && !search.trim();
+                  const count = navCounts[item.view];
+                  const isAlert =
+                    item.view === "tasks:operational-overdue" && typeof count === "number" && count > 0;
+                  return (
+                    <button
+                      key={item.view}
+                      type="button"
+                      onClick={() => handleViewChange(item.view)}
+                      className={cn(
+                        "flex w-full items-center justify-between rounded-lg border px-2.5 py-1.5 text-left text-[13px] transition",
+                        active
+                          ? "border-[var(--primary-border)] bg-[var(--primary-soft)] font-semibold text-[var(--primary)]"
+                          : "border-transparent text-[var(--muted)] hover:bg-[var(--panel-soft)] hover:text-[var(--text)]"
+                      )}
+                    >
+                      <span>{item.label}</span>
+                      <span
+                        className={cn(
+                          "min-w-[22px] rounded-full px-1.5 py-0.5 text-center text-[10.5px] font-bold",
+                          active
+                            ? "bg-[var(--primary)] text-white"
+                            : isAlert
+                              ? "bg-red-500/15 text-red-500"
+                              : "bg-[var(--panel-soft)] text-[var(--muted)]"
+                        )}
+                      >
+                        {count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Group: Sprint (Jira) */}
+          <div className="mb-1.5">
+            <button
+              type="button"
+              onClick={() => setOpenGroups((g) => ({ ...g, jira: !g.jira }))}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] font-semibold text-[var(--text-secondary)] transition hover:bg-[var(--panel-soft)] hover:text-[var(--text)]"
+            >
+              <Zap className="h-4 w-4 text-amber-500" />
+              <span>Sprint (Jira)</span>
+              <ChevronRight
+                className={cn(
+                  "ml-auto h-3.5 w-3.5 text-[var(--muted)] transition-transform",
+                  openGroups.jira && "rotate-90"
+                )}
+              />
+            </button>
+            {openGroups.jira && (
+              <div className="mt-0.5 grid gap-0.5 pl-2.5">
+                <button
+                  type="button"
+                  onClick={() => handleViewChange("jira:sprint")}
+                  className={cn(
+                    "flex w-full items-center justify-between rounded-lg border px-2.5 py-1.5 text-left text-[13px] transition",
+                    view === "jira:sprint" && !search.trim()
+                      ? "border-[var(--primary-border)] bg-[var(--primary-soft)] font-semibold text-[var(--primary)]"
+                      : "border-transparent text-[var(--muted)] hover:bg-[var(--panel-soft)] hover:text-[var(--text)]"
+                  )}
+                >
+                  <span>Historias activas</span>
+                  <span
+                    className={cn(
+                      "min-w-[22px] rounded-full px-1.5 py-0.5 text-center text-[10.5px] font-bold",
+                      view === "jira:sprint" && !search.trim()
+                        ? "bg-[var(--primary)] text-white"
+                        : "bg-[var(--panel-soft)] text-[var(--muted)]"
+                    )}
+                  >
+                    {navCounts["jira:sprint"]}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleViewChange("jira:metrics")}
+                  className={cn(
+                    "flex w-full items-center justify-between rounded-lg border px-2.5 py-1.5 text-left text-[13px] transition",
+                    view === "jira:metrics" && !search.trim()
+                      ? "border-[var(--primary-border)] bg-[var(--primary-soft)] font-semibold text-[var(--primary)]"
+                      : "border-transparent text-[var(--muted)] hover:bg-[var(--panel-soft)] hover:text-[var(--text)]"
+                  )}
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <BarChart3 className="h-3.5 w-3.5" />
+                    <span>Métricas</span>
+                  </span>
+                  <span
+                    className={cn(
+                      "min-w-[22px] rounded-full px-1.5 py-0.5 text-center text-[10.5px] font-bold",
+                      view === "jira:metrics" && !search.trim()
+                        ? "bg-[var(--primary)] text-white"
+                        : "bg-[var(--panel-soft)] text-[var(--muted)]"
+                    )}
+                  >
+                    {navCounts["jira:metrics"]}
+                  </span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Group: Bóveda */}
+          <div className="mb-1.5">
+            <button
+              type="button"
+              onClick={() => setOpenGroups((g) => ({ ...g, vault: !g.vault }))}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] font-semibold text-[var(--text-secondary)] transition hover:bg-[var(--panel-soft)] hover:text-[var(--text)]"
+            >
+              <BookOpen className="h-4 w-4 text-emerald-500" />
+              <span>Bóveda</span>
+              <ChevronRight
+                className={cn(
+                  "ml-auto h-3.5 w-3.5 text-[var(--muted)] transition-transform",
+                  openGroups.vault && "rotate-90"
+                )}
+              />
+            </button>
+            {openGroups.vault && (
+              <div className="mt-0.5 grid gap-0.5 pl-2.5">
+                {VAULT_FILTERS.map((item) => {
+                  const active = view === item.view && !search.trim();
+                  return (
+                    <button
+                      key={item.view}
+                      type="button"
+                      onClick={() => handleViewChange(item.view)}
+                      className={cn(
+                        "flex w-full items-center justify-between rounded-lg border px-2.5 py-1.5 text-left text-[13px] transition",
+                        active
+                          ? "border-[var(--primary-border)] bg-[var(--primary-soft)] font-semibold text-[var(--primary)]"
+                          : "border-transparent text-[var(--muted)] hover:bg-[var(--panel-soft)] hover:text-[var(--text)]"
+                      )}
+                    >
+                      <span>{item.label}</span>
+                      <span
+                        className={cn(
+                          "min-w-[22px] rounded-full px-1.5 py-0.5 text-center text-[10.5px] font-bold",
+                          active
+                            ? "bg-[var(--primary)] text-white"
+                            : "bg-[var(--panel-soft)] text-[var(--muted)]"
+                        )}
+                      >
+                        {navCounts[item.view]}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div className="mt-auto grid gap-1.5 border-t border-[var(--line)] px-2.5 pt-3 text-[11px] text-[var(--muted)]">
+            <div className="flex items-center justify-between">
+              <span>Paleta rápida</span>
+              <kbd className="rounded border border-[var(--line)] bg-[var(--panel-soft)] px-1.5 py-0.5 font-semibold text-[var(--text-secondary)]">
+                ⌘K
+              </kbd>
+            </div>
+            <div className="flex items-center justify-between">
+              <span>Nueva tarea</span>
+              <kbd className="rounded border border-[var(--line)] bg-[var(--panel-soft)] px-1.5 py-0.5 font-semibold text-[var(--text-secondary)]">
+                N
+              </kbd>
+            </div>
+            <div className="flex items-center justify-between">
+              <span>Nueva bóveda</span>
+              <kbd className="rounded border border-[var(--line)] bg-[var(--panel-soft)] px-1.5 py-0.5 font-semibold text-[var(--text-secondary)]">
+                V
+              </kbd>
+            </div>
+          </div>
+        </aside>
+
+        {/* Main Content: Either Metrics Dashboard OR List + Detail Split */}
+        {isMetricsView ? (
+          <>
+            <MetricsDashboard
+              metrics={metrics}
+              loading={metricsLoading}
+              error={metricsError}
+              onRefresh={() => loadJiraMetrics(true)}
+              onInspectIssue={(issue) => {
+                setDraftTask(null);
+                setDraftVault(null);
+                setSelection({ kind: "jira", id: issue.key });
+              }}
+            />
+            {selectedJiraIssue && (
+              <div
+                className="fixed inset-0 z-40 flex justify-end bg-black/40 backdrop-blur-[1px]"
+                onMouseDown={(e) => {
+                  if (e.target === e.currentTarget) setSelection(null);
+                }}
+              >
+                <aside className="animate-pop-in h-full w-[min(480px,92vw)] border-l border-[var(--line-strong)] bg-[var(--panel)] shadow-2xl">
+                  <DetailPanel
+                    mode="jira"
+                    task={null}
+                    vault={null}
+                    jiraIssue={selectedJiraIssue}
+                    jiraDetail={jiraDetails[selectedJiraIssue.key] || null}
+                    jiraDetailLoading={jiraDetailLoading}
+                    onClose={() => setSelection(null)}
+                    onSaveTask={handleSaveTask}
+                    onDeleteTask={handleDeleteTask}
+                    onSaveVault={handleSaveVault}
+                    onDeleteVault={handleDeleteVault}
+                    onMarkVaultUsed={handleMarkVaultUsed}
+                    onCreateTaskFromJira={handleCreateTaskFromJira}
+                    onRefreshJiraDetail={handleRefreshJiraDetail}
+                    onNotify={notify}
+                  />
+                </aside>
+              </div>
+            )}
+          </>
+        ) : (
+          <>
+            <section className="flex min-w-0 flex-1 flex-col bg-[var(--list-bg)]">
+              {/* List Header */}
+              <div className="flex min-h-[52px] shrink-0 items-center justify-between gap-2 border-b border-[var(--line)] bg-[var(--chrome)] px-4 py-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <h1 className="truncate text-sm font-bold tracking-tight text-[var(--text)]">
+                    {listHeaderTitle}
+                  </h1>
+                  <span className="shrink-0 rounded-full border border-[var(--line)] bg-[var(--panel-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--muted)]">
+                    {listCountText}
+                  </span>
+                  {scope === "jira" && !search.trim() && jiraSprint?.state === "active" && sprintDaysLeft !== null && (
+                    <span className="hidden shrink-0 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 sm:inline-flex">
+                      {sprintDaysLeft}d restantes
+                    </span>
+                  )}
+                </div>
+
+                {scope === "jira" && !search.trim() && (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleViewChange("jira:metrics")}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--primary-border)] bg-[var(--primary-soft)] px-2.5 text-xs font-semibold text-[var(--primary)] transition hover:brightness-110"
+                    >
+                      <BarChart3 className="h-3.5 w-3.5" />
+                      <span className="hidden sm:inline">Ver métricas</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        loadJiraSprint(selectedSprintId, true);
+                        loadJiraSprintsList();
+                      }}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--line)] bg-[var(--panel-soft)] px-2.5 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--line-strong)] hover:text-[var(--text)]"
+                    >
+                      <RefreshCw className={cn("h-3.5 w-3.5", jiraLoading && "animate-spin")} />
+                      <span className="hidden sm:inline">Actualizar</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Quick Filters Bar */}
+              {!search.trim() && (
+                <div className="relative z-20 flex shrink-0 flex-wrap items-center gap-2 border-b border-[var(--line)] bg-[var(--panel)] px-4 py-2.5">
+                  {scope === "tasks" &&
+                    TASK_FILTERS.map((f) => (
+                      <button
+                        key={f.view}
+                        type="button"
+                        onClick={() => handleViewChange(f.view)}
+                        className={cn(
+                          "rounded-full border px-3 py-1 text-xs font-medium transition",
+                          view === f.view
+                            ? "border-[var(--primary-border)] bg-[var(--primary-soft)] font-semibold text-[var(--primary)]"
+                            : "border-[var(--line)] text-[var(--muted)] hover:bg-[var(--panel-soft)] hover:text-[var(--text)]"
+                        )}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+
+                  {scope === "vault" &&
+                    VAULT_FILTERS.map((f) => (
+                      <button
+                        key={f.view}
+                        type="button"
+                        onClick={() => handleViewChange(f.view)}
+                        className={cn(
+                          "rounded-full border px-3 py-1 text-xs font-medium transition",
+                          view === f.view
+                            ? "border-[var(--primary-border)] bg-[var(--primary-soft)] font-semibold text-[var(--primary)]"
+                            : "border-[var(--line)] text-[var(--muted)] hover:bg-[var(--panel-soft)] hover:text-[var(--text)]"
+                        )}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+
+                  {scope === "jira" && (
+                    <>
+                      {sprintDropdownOptions.length > 0 && (
+                        <OverlayDropdown
+                          label="Sprint"
+                          options={sprintDropdownOptions}
+                          value={String(selectedSprintId || jiraSprint?.id || "")}
+                          onChange={(val) => {
+                            const id = Number(val);
+                            setSelection(null);
+                            loadJiraSprint(id, false);
+                          }}
+                          searchable
+                          searchPlaceholder="Buscar sprint por nombre..."
+                          highlightActive={false}
+                        />
+                      )}
+
+                      <OverlayDropdown
+                        label="Responsable"
+                        options={assigneeOptions}
+                        value={jiraAssigneeFilter}
+                        onChange={(val) => {
+                          setJiraAssigneeFilter(val);
+                          setSelection(null);
+                        }}
+                        searchable
+                        searchPlaceholder="Buscar persona..."
+                      />
+
+                      <OverlayDropdown
+                        label="Tipo"
+                        options={TYPE_FILTER_OPTIONS}
+                        value={jiraTypeFilter}
+                        onChange={(val) => {
+                          setJiraTypeFilter(val);
+                          setSelection(null);
+                        }}
+                      />
+
+                      {myDisplayName && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setJiraAssigneeFilter(isMyFilterActive ? "all" : myDisplayName);
+                            setSelection(null);
+                          }}
+                          className={cn(
+                            "inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition",
+                            isMyFilterActive
+                              ? "border-[var(--primary)] bg-[var(--primary)] text-white"
+                              : "border-[var(--line)] bg-[var(--panel-soft)] text-[var(--text-secondary)] hover:border-[var(--line-strong)] hover:text-[var(--text)]"
+                          )}
+                        >
+                          <User className="h-3.5 w-3.5" />
+                          <span>Solo mías</span>
+                        </button>
+                      )}
+
+                      {(jiraAssigneeFilter !== "all" || jiraTypeFilter !== "all") && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setJiraAssigneeFilter("all");
+                            setJiraTypeFilter("all");
+                            setSelection(null);
+                          }}
+                          className="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-medium text-[var(--muted)] hover:bg-[var(--panel-soft)] hover:text-[var(--text)]"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                          <span>Limpiar</span>
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+
+              {/* Scrollable List Cards */}
+              <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-4 py-3.5">
+                {dataError && (
+                  <div className="rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-xs text-red-500">
+                    Error cargando datos: {dataError}
+                  </div>
+                )}
+
+                {/* Global Search View */}
+                {search.trim() ? (
+                  searchResults.length === 0 ? (
+                    <div className="flex flex-1 flex-col items-center justify-center py-14 text-center">
+                      <div className="mb-2 flex h-11 w-11 items-center justify-center rounded-xl border border-[var(--line)] bg-[var(--panel)] text-[var(--muted)]">
+                        <Search className="h-5 w-5" />
+                      </div>
+                      <div className="text-sm font-bold">Sin coincidencias</div>
+                      <p className="mt-1 max-w-xs text-xs text-[var(--muted)]">
+                        No se encontraron tareas, historias del sprint ni entradas de bóveda con “{search}”.
+                      </p>
+                    </div>
+                  ) : (
+                    searchResults.map((result) => {
+                      if (result.kind === "task") {
+                        return (
+                          <SwipeTaskCard
+                            key={`s-task-${result.item.id}`}
+                            task={result.item}
+                            active={selection?.kind === "task" && selection.id === result.item.id}
+                            onSelect={() => {
+                              setDraftTask(null);
+                              setDraftVault(null);
+                              setSelection({ kind: "task", id: result.item.id });
+                            }}
+                            onToggleStatus={handleToggleTaskStatus}
+                            onDelete={handleDeleteTask}
+                          />
+                        );
+                      }
+                      if (result.kind === "jira") {
+                        return renderJiraCard(result.item);
+                      }
+                      return renderVaultCard(result.item);
+                    })
+                  )
+                ) : scope === "tasks" ? (
+                  currentTasks.length === 0 ? (
+                    <div className="flex flex-1 flex-col items-center justify-center py-14 text-center">
+                      <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-xl border border-[var(--line)] bg-[var(--panel)] text-emerald-500">
+                        <CheckCircle2 className="h-5 w-5" />
+                      </div>
+                      <div className="text-sm font-bold">
+                        {mode === "operational-today" ? "Todo al día por hoy" : "Sin tareas en esta vista"}
+                      </div>
+                      <p className="mt-1 max-w-xs text-xs text-[var(--muted)]">
+                        {mode === "operational-today"
+                          ? "Aquí aparecen tareas pendientes con fecha de hoy/vencida o urgentes sin fecha."
+                          : "Crea una tarea operativa o cambia de filtro para ver otros pendientes."}
+                      </p>
+                      <div className="mt-4 flex flex-wrap justify-center gap-2">
+                        <button
+                          type="button"
+                          onClick={startNewTask}
+                          className="rounded-lg bg-[var(--primary)] px-3.5 py-1.5 text-xs font-semibold text-white"
+                        >
+                          + Nueva tarea
+                        </button>
+                        {mode !== "operational-all" && (
+                          <button
+                            type="button"
+                            onClick={() => handleViewChange("tasks:operational-all")}
+                            className="rounded-lg border border-[var(--line-strong)] bg-[var(--panel)] px-3.5 py-1.5 text-xs font-medium text-[var(--text)]"
+                          >
+                            Ver todas
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    currentTasks.map((task) => (
+                      <SwipeTaskCard
+                        key={task.id}
+                        task={task}
+                        active={selection?.kind === "task" && selection.id === task.id}
+                        onSelect={() => {
+                          setDraftTask(null);
+                          setDraftVault(null);
+                          setSelection({ kind: "task", id: task.id });
+                        }}
+                        onToggleStatus={handleToggleTaskStatus}
+                        onDelete={handleDeleteTask}
+                      />
+                    ))
+                  )
+                ) : scope === "jira" ? (
+                  jiraLoading ? (
+                    <div className="grid gap-2.5">
+                      {[1, 2, 3, 4, 5].map((i) => (
+                        <div
+                          key={i}
+                          className="h-24 animate-pulse rounded-xl border border-[var(--line)] bg-[var(--card-bg)]"
+                        />
+                      ))}
+                    </div>
+                  ) : jiraError ? (
+                    <div className="flex flex-1 flex-col items-center justify-center py-14 text-center">
+                      <div className="text-sm font-bold text-red-500">Error conectando con Jira</div>
+                      <p className="mt-1 max-w-md text-xs text-[var(--muted)]">{jiraError}</p>
+                      <button
+                        type="button"
+                        onClick={() => loadJiraSprint(selectedSprintId, true)}
+                        className="mt-4 rounded-lg bg-[var(--primary)] px-4 py-1.5 text-xs font-semibold text-white"
+                      >
+                        Reintentar
+                      </button>
+                    </div>
+                  ) : filteredJiraIssues.length === 0 ? (
+                    <div className="flex flex-1 flex-col items-center justify-center py-14 text-center">
+                      <div className="text-sm font-bold">Sin historias para mostrar</div>
+                      <p className="mt-1 max-w-xs text-xs text-[var(--muted)]">
+                        Prueba limpiando los filtros de responsable o tipo, o selecciona otro sprint.
+                      </p>
+                      {(jiraAssigneeFilter !== "all" || jiraTypeFilter !== "all") && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setJiraAssigneeFilter("all");
+                            setJiraTypeFilter("all");
+                          }}
+                          className="mt-4 rounded-lg bg-[var(--primary)] px-3.5 py-1.5 text-xs font-semibold text-white"
+                        >
+                          Limpiar filtros
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    filteredJiraIssues.map(renderJiraCard)
+                  )
+                ) : currentVault.length === 0 ? (
+                  <div className="flex flex-1 flex-col items-center justify-center py-14 text-center">
+                    <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-xl border border-[var(--line)] bg-[var(--panel)] text-emerald-500">
+                      <BookOpen className="h-5 w-5" />
+                    </div>
+                    <div className="text-sm font-bold">Bóveda vacía en esta categoría</div>
+                    <p className="mt-1 max-w-xs text-xs text-[var(--muted)]">
+                      Guarda enlaces, accesos, comandos con variables, pasos o notas importantes.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={startNewVault}
+                      className="mt-4 rounded-lg bg-[var(--primary)] px-3.5 py-1.5 text-xs font-semibold text-white"
+                    >
+                      + Nueva entrada
+                    </button>
+                  </div>
+                ) : (
+                  currentVault.map(renderVaultCard)
+                )}
+              </div>
+            </section>
+
+            {/* Vertical Resizer (Desktop) */}
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Redimensionar panel de detalle"
+              title="Arrastra para redimensionar · Doble clic para restablecer"
+              onPointerDown={handleResizerDown}
+              onDoubleClick={() => {
+                setEditorWidth(380);
+                localStorage.setItem("task-vault-editor-width", "380");
+              }}
+              className="group relative hidden w-2 shrink-0 cursor-col-resize bg-[var(--list-bg)] lg:block"
+            >
+              <span className="absolute left-1/2 top-1/2 h-11 w-[3px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-[var(--line-strong)] transition-all group-hover:h-16 group-hover:bg-[var(--primary)]" />
+            </div>
+
+            {/* Detail Panel (Desktop fixed-width split / Mobile slide-over drawer only when open) */}
+            <aside
+              style={{ width: `${editorWidth}px` }}
+              className={cn(
+                "shrink-0 border-l border-[var(--line)] bg-[var(--panel)] max-lg:fixed max-lg:bottom-2.5 max-lg:right-2.5 max-lg:top-[68px] max-lg:z-40 max-lg:!w-[min(460px,calc(100vw-24px))] max-lg:overflow-hidden max-lg:rounded-2xl max-lg:border max-lg:border-[var(--line-strong)] max-lg:shadow-2xl",
+                detailMode === "empty" && "max-lg:hidden"
+              )}
+            >
+              <DetailPanel
+                mode={detailMode}
+                task={selectedTask}
+                vault={selectedVault}
+                jiraIssue={selectedJiraIssue}
+                jiraDetail={selectedJiraIssue ? jiraDetails[selectedJiraIssue.key] || null : null}
+                jiraDetailLoading={jiraDetailLoading}
+                onClose={() => {
+                  setSelection(null);
+                  setDraftTask(null);
+                  setDraftVault(null);
+                }}
+                onSaveTask={handleSaveTask}
+                onDeleteTask={handleDeleteTask}
+                onSaveVault={handleSaveVault}
+                onDeleteVault={handleDeleteVault}
+                onMarkVaultUsed={handleMarkVaultUsed}
+                onCreateTaskFromJira={handleCreateTaskFromJira}
+                onRefreshJiraDetail={handleRefreshJiraDetail}
+                onNotify={notify}
+              />
+            </aside>
+          </>
+        )}
+      </div>
+
+      {/* Command Palette (⌘K) */}
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        tasks={tasks}
+        vault={vault}
+        jiraIssues={jiraIssues}
+        theme={theme}
+        onSelectTask={(id) => {
+          setView("tasks:operational-all");
+          setSelection({ kind: "task", id });
+        }}
+        onSelectVault={(id) => {
+          setView("vault:all");
+          setSelection({ kind: "vault", id });
+        }}
+        onSelectJira={(key) => {
+          setView("jira:sprint");
+          setSelection({ kind: "jira", id: key });
+        }}
+        onNewTask={startNewTask}
+        onNewVault={startNewVault}
+        onOpenMetrics={() => handleViewChange("jira:metrics")}
+        onToggleTheme={toggleTheme}
+      />
+
+      {/* Toast Stack */}
+      <div className="pointer-events-none fixed bottom-4 right-4 z-50 flex flex-col gap-2">
+        {toasts.map((toast) => (
+          <div
+            key={toast.id}
+            className={cn(
+              "animate-toast-in pointer-events-auto flex items-center gap-2 rounded-xl border bg-[var(--panel)] px-3.5 py-2.5 text-xs font-semibold text-[var(--text)] shadow-xl",
+              toast.variant === "success"
+                ? "border-emerald-500/45"
+                : toast.variant === "error"
+                  ? "border-red-500/50"
+                  : "border-[var(--line-strong)]"
+            )}
+          >
+            <span
+              className={cn(
+                "h-2 w-2 rounded-full",
+                toast.variant === "success"
+                  ? "bg-emerald-500"
+                  : toast.variant === "error"
+                    ? "bg-red-500"
+                    : "bg-[var(--primary)]"
+              )}
+            />
+            <span>{toast.message}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}

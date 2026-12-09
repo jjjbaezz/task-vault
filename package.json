@@ -1,0 +1,12 @@
+{
+  "name": "local-task-vault",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Web local app for tasks, Jira sprint metrics, and daily knowledge vault",
+  "scripts": {
+    "start": "node server.js",
+    "build": "npm --prefix client run build",
+    "dev:client": "npm --prefix client run dev",
+    "test": "node --test"
+  }
+}

@@ -1,0 +1,8 @@
+node_modules/
+client/node_modules/
+client/dist/
+data/data.json
+data/backups/*.json
+.env.local
+data/data.json.tmp
+*.log

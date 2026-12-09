@@ -1,0 +1,165 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: light;
+  --bg: #f3f5fa;
+  --chrome: #ffffff;
+  --panel: #ffffff;
+  --panel-soft: #f6f8fc;
+  --list-bg: #eef2f8;
+  --card-bg: #ffffff;
+  --card-hover: #fafcff;
+  --line: #dde4f0;
+  --line-strong: #c5d1e3;
+  --text: #0f172a;
+  --text-secondary: #334155;
+  --muted: #64748b;
+  --primary: #2563eb;
+  --primary-strong: #1d4ed8;
+  --primary-soft: rgba(37, 99, 235, 0.1);
+  --primary-border: rgba(37, 99, 235, 0.34);
+  --editor-width: 380px;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #080d17;
+  --chrome: #0d1422;
+  --panel: #101827;
+  --panel-soft: #162034;
+  --list-bg: #0a101d;
+  --card-bg: #131c2e;
+  --card-hover: #19253c;
+  --line: rgba(148, 163, 184, 0.14);
+  --line-strong: rgba(148, 163, 184, 0.28);
+  --text: #f1f5f9;
+  --text-secondary: #cbd5e1;
+  --muted: #8b9bb4;
+  --primary: #5280ff;
+  --primary-strong: #3b68f0;
+  --primary-soft: rgba(82, 128, 255, 0.16);
+  --primary-border: rgba(82, 128, 255, 0.44);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--line-strong);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--muted);
+}
+
+.jira-doc p {
+  margin: 0 0 0.6rem;
+}
+.jira-doc p:last-child {
+  margin-bottom: 0;
+}
+.jira-doc h1,
+.jira-doc h2,
+.jira-doc h3,
+.jira-doc h4 {
+  margin: 0.75rem 0 0.35rem;
+  font-weight: 700;
+  color: var(--text);
+}
+.jira-doc ul,
+.jira-doc ol {
+  margin: 0.3rem 0 0.65rem;
+  padding-left: 1.25rem;
+}
+.jira-doc ul {
+  list-style: disc;
+}
+.jira-doc ol {
+  list-style: decimal;
+}
+.jira-doc li {
+  margin-bottom: 0.25rem;
+}
+.jira-doc code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.8em;
+  padding: 0.1rem 0.35rem;
+  border-radius: 5px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+}
+.jira-doc pre {
+  margin: 0.5rem 0;
+  padding: 0.65rem;
+  border-radius: 8px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  overflow-x: auto;
+  font-size: 0.78rem;
+}
+.jira-doc a {
+  color: var(--primary);
+  text-decoration: underline;
+}
+.jira-doc blockquote {
+  border-left: 3px solid var(--primary);
+  padding-left: 0.75rem;
+  margin: 0.5rem 0;
+  color: var(--muted);
+}
+
+@keyframes popIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-pop-in {
+  animation: popIn 0.15s ease-out both;
+}
+
+@keyframes toastIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-toast-in {
+  animation: toastIn 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+body.is-resizing {
+  user-select: none;
+  cursor: col-resize;
+}
