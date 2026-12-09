@@ -48,7 +48,8 @@ test("buildJiraDay keeps only my issues and ranks attention: returned > blocked 
   const issues = [
     issue({ key: "VD-1", agingDays: 1 }),
     issue({ key: "VD-2", agingDays: 5 }),
-    issue({ key: "VD-3", stage: "blocked", status: "Waiting for dependency", agingDays: 2 }),
+    issue({ key: "VD-3", stage: "blocked", status: "Waiting for dependency", agingDays: 4 }),
+    issue({ key: "VD-6", stage: "blocked", status: "Waiting for dependency", agingDays: 1 }),
     issue({
       key: "VD-4",
       agingDays: 1,
@@ -78,12 +79,13 @@ test("buildJiraDay keeps only my issues and ranks attention: returned > blocked 
   );
   assert.equal(day.attention[0].detail, "Devuelta de Inspection a In Progress por QA Bot");
   assert.equal(day.attention[0].issue.statusChanges, undefined);
-  assert.deepEqual(day.stageCounts, { todo: 0, dev: 3, blocked: 1, qa: 0 });
-  assert.equal(day.progress.totalCount, 5);
+  assert.equal(day.attention[1].detail, "Bloqueada en Waiting for dependency");
+  assert.deepEqual(day.stageCounts, { todo: 0, dev: 3, blocked: 2, qa: 0 });
+  assert.equal(day.progress.totalCount, 6);
   assert.equal(day.progress.completedPoints, 5);
   assert.deepEqual(
     day.openIssues.map((i) => i.key),
-    ["VD-2", "VD-1", "VD-4", "VD-3"]
+    ["VD-2", "VD-1", "VD-4", "VD-3", "VD-6"]
   );
 });
 

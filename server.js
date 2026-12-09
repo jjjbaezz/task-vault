@@ -15,11 +15,13 @@ const {
   analyzeIssueChangelog,
   buildBoardColumnMap,
   buildSprintMetricsPayload,
+  classifyStage,
   matchesUser,
   setColumnStageOverrides
 } = require("./lib/jira-metrics");
 const {
   JIRA_ENV_KEYS,
+  getActiveBoard,
   normalizeJiraConfig,
   normalizeSettings,
   writeEnvFile
@@ -72,7 +74,6 @@ const HOST = "127.0.0.1";
 const PORT = Number(process.env.PORT || 4545);
 const ROOT = __dirname;
 const CLIENT_DIST_DIR = path.join(ROOT, "client", "dist");
-const PUBLIC_DIR = path.join(ROOT, "public");
 const DATA_DIR = process.env.DATA_DIR || path.join(ROOT, "data");
 
 // Mutable: se actualiza desde Configuración sin reiniciar el servidor.
@@ -80,7 +81,8 @@ const jiraConfig = {
   baseUrl: (process.env.JIRA_BASE_URL || "").replace(/\/+$/, ""),
   email: process.env.JIRA_EMAIL || "",
   apiToken: process.env.JIRA_API_TOKEN || "",
-  boardId: process.env.JIRA_BOARD_ID || ""
+  // Tablero activo: sale de settings.jira (ver applySettings). JIRA_BOARD_ID solo migra instalaciones viejas.
+  boardId: ""
 };
 
 let store;
@@ -91,6 +93,9 @@ let jiraMyselfCache = null;
 let jiraBoardColumnMapCache = null;
 let jiraMetricsCache = { expiresAt: 0, payload: null };
 let myDayCache = { expiresAt: 0, payload: null };
+// Sube cada vez que se vacían las cachés (p. ej. al cambiar de tablero): una consulta que empezó antes
+// no guarda su resultado, así no aparece un tablero anterior después del cambio.
+let jiraCacheGeneration = 0;
 let notificationCenter;
 const sseClients = new Set();
 let jiraNextPollAt = 0;
@@ -163,10 +168,13 @@ async function persistData() {
 }
 
 function applySettings(settings) {
-  setColumnStageOverrides(settings.metrics.columnStages);
+  const board = getActiveBoard(settings);
+  jiraConfig.boardId = board?.id || "";
+  setColumnStageOverrides(board?.columnStages || {});
 }
 
 function resetJiraCaches({ connection = false } = {}) {
+  jiraCacheGeneration += 1;
   jiraBoardColumnMapCache = null;
   jiraMetricsCache = { expiresAt: 0, payload: null };
   myDayCache = { expiresAt: 0, payload: null };
@@ -369,6 +377,8 @@ function publicJiraConfig() {
     email: jiraConfig.email,
     boardId: jiraConfig.boardId,
     hasToken: Boolean(jiraConfig.apiToken),
+    // connected: hay credenciales (se pueden buscar tableros); configured: además hay un tablero activo.
+    connected: hasJiraCredentials(),
     configured: !getJiraConfigError()
   };
 }
@@ -380,11 +390,82 @@ function tagsIndex(source) {
   return [...set].sort((a, b) => a.localeCompare(b));
 }
 
+function hasJiraCredentials() {
+  return Boolean(jiraConfig.baseUrl && jiraConfig.email && jiraConfig.apiToken);
+}
+
 function getJiraConfigError() {
-  if (!jiraConfig.baseUrl || !jiraConfig.email || !jiraConfig.apiToken || !jiraConfig.boardId) {
+  if (!hasJiraCredentials()) {
     return "Falta configurar Jira. Ve a Configuración → Conexión con Jira.";
   }
+  if (!jiraConfig.boardId) {
+    return "Elige un tablero en Configuración → Tableros.";
+  }
   return null;
+}
+
+function mapJiraBoard(board) {
+  return {
+    id: String(board.id),
+    name: board.name || `Tablero ${board.id}`,
+    type: board.type || "",
+    projectKey: board.location?.projectKey || "",
+    projectName: board.location?.projectName || board.location?.displayName || ""
+  };
+}
+
+/**
+ * Busca tableros a los que el usuario tiene acceso: por ID si es un número, por nombre del tablero
+ * y, si parece una clave de proyecto (p. ej. CORE), también por proyecto.
+ */
+async function searchJiraBoards(query) {
+  const text = String(query || "").trim().slice(0, 80);
+  if (/^\d+$/.test(text)) {
+    try {
+      return [mapJiraBoard(await jiraRequest(`/rest/agile/1.0/board/${encodeURIComponent(text)}`))];
+    } catch {
+      return [];
+    }
+  }
+  const requests = [];
+  const byName = new URLSearchParams({ maxResults: "50" });
+  if (text) byName.set("name", text);
+  requests.push(jiraRequest(`/rest/agile/1.0/board?${byName}`));
+  if (/^[A-Za-z][A-Za-z0-9_]{1,14}$/.test(text)) {
+    const byProject = new URLSearchParams({ maxResults: "50", projectKeyOrId: text.toUpperCase() });
+    // Si la clave de proyecto no existe, Jira responde error: se ignora y quedan los resultados por nombre.
+    requests.push(jiraRequest(`/rest/agile/1.0/board?${byProject}`).catch(() => ({ values: [] })));
+  }
+  const results = await Promise.all(requests);
+  const seen = new Set();
+  const boards = [];
+  for (const result of results) {
+    for (const board of result?.values || []) {
+      const mapped = mapJiraBoard(board);
+      if (seen.has(mapped.id)) continue;
+      seen.add(mapped.id);
+      boards.push(mapped);
+    }
+  }
+  return boards;
+}
+
+/** Tableros migrados desde JIRA_BOARD_ID no tienen nombre: se completa en segundo plano. */
+async function fillMissingBoardNames() {
+  const missing = (data.settings.jira?.boards || []).filter((board) => !board.name);
+  if (!missing.length || !hasJiraCredentials()) return;
+  let changed = false;
+  for (const board of missing) {
+    try {
+      const info = mapJiraBoard(await jiraRequest(`/rest/agile/1.0/board/${encodeURIComponent(board.id)}`));
+      board.name = info.name;
+      board.projectKey = board.projectKey || info.projectKey;
+      changed = true;
+    } catch {
+      // Sin red o sin acceso: se reintenta en el próximo arranque.
+    }
+  }
+  if (changed) await persistData();
 }
 
 async function jiraRequest(pathname, config = jiraConfig) {
@@ -428,19 +509,19 @@ function mapJiraIssue(issue, storyPointsFieldId = null) {
 
 async function resolveBoardColumnMap() {
   if (jiraBoardColumnMapCache) return jiraBoardColumnMapCache;
+  const generation = jiraCacheGeneration;
+  let map;
   try {
     const [config, statuses] = await Promise.all([
       jiraRequest(`/rest/agile/1.0/board/${encodeURIComponent(jiraConfig.boardId)}/configuration`),
       jiraRequest("/rest/api/3/status")
     ]);
-    jiraBoardColumnMapCache = buildBoardColumnMap(
-      config?.columnConfig?.columns || [],
-      statuses || []
-    );
+    map = buildBoardColumnMap(config?.columnConfig?.columns || [], statuses || []);
   } catch {
-    jiraBoardColumnMapCache = buildBoardColumnMap([], []);
+    map = buildBoardColumnMap([], []);
   }
-  return jiraBoardColumnMapCache;
+  if (generation === jiraCacheGeneration) jiraBoardColumnMapCache = map;
+  return map;
 }
 
 async function resolveJiraMyself() {
@@ -539,12 +620,14 @@ async function fetchMyDaySnapshot() {
   return { sprint, user: myself, issues };
 }
 
-function getStaticRoot() {
-  if (fsSync.existsSync(path.join(CLIENT_DIST_DIR, "index.html"))) {
-    return CLIENT_DIST_DIR;
-  }
-  return PUBLIC_DIR;
-}
+const MISSING_BUILD_PAGE = `<!DOCTYPE html><html lang="es"><meta charset="utf-8"><title>Task Vault Local</title>
+<body style="font-family:system-ui,sans-serif;max-width:32rem;margin:4rem auto;line-height:1.5;color:#1f2937">
+<h1 style="font-size:1.25rem">Falta compilar la interfaz</h1>
+<p>No se encontró <code>client/dist</code>. Ejecuta en la carpeta del proyecto:</p>
+<pre style="background:#f3f4f6;padding:.75rem;border-radius:.5rem">cd client
+npm install
+npm run build</pre>
+<p>Luego recarga esta página.</p></body></html>`;
 
 // Se memoriza la promesa (no el resultado) para que las peticiones simultáneas
 // al arrancar esperen la misma consulta en lugar de recibir null.
@@ -575,7 +658,11 @@ function resolveStoryPointsFieldId() {
 }
 
 async function serveStatic(req, res, pathname) {
-  const staticRoot = getStaticRoot();
+  const staticRoot = CLIENT_DIST_DIR;
+  if (!fsSync.existsSync(path.join(staticRoot, "index.html"))) {
+    res.writeHead(503, { "Cache-Control": "no-store", "Content-Type": "text/html; charset=utf-8" });
+    return res.end(MISSING_BUILD_PAGE);
+  }
   const route = pathname === "/" ? "/index.html" : pathname;
   const target = path.normalize(path.join(staticRoot, route));
   if (!target.startsWith(staticRoot)) {
@@ -678,7 +765,8 @@ async function handleApi(req, res, pathname, searchParams) {
         [JIRA_ENV_KEYS.baseUrl]: next.baseUrl,
         [JIRA_ENV_KEYS.email]: next.email,
         [JIRA_ENV_KEYS.apiToken]: next.apiToken,
-        [JIRA_ENV_KEYS.boardId]: next.boardId
+        // El tablero vive ahora en Configuración → Tableros: se quita la variable heredada.
+        [JIRA_ENV_KEYS.boardId]: ""
       });
       Object.assign(jiraConfig, next);
       resetJiraCaches({ connection: true });
@@ -700,25 +788,20 @@ async function handleApi(req, res, pathname, searchParams) {
     }
     try {
       const profile = await jiraRequest("/rest/api/3/myself", candidate);
-      let board = null;
-      if (candidate.boardId) {
-        try {
-          const info = await jiraRequest(
-            `/rest/agile/1.0/board/${encodeURIComponent(candidate.boardId)}`,
-            candidate
-          );
-          board = { id: info.id, name: info.name, type: info.type };
-        } catch (error) {
-          return jsonResponse(res, 200, {
-            ok: false,
-            user: profile.displayName || null,
-            error: `Credenciales válidas, pero no se encontró el tablero ${candidate.boardId}.`
-          });
-        }
-      }
-      return jsonResponse(res, 200, { ok: true, user: profile.displayName || null, board });
+      return jsonResponse(res, 200, { ok: true, user: profile.displayName || null });
     } catch (error) {
       return jsonResponse(res, 200, { ok: false, error: error.message });
+    }
+  }
+
+  if (req.method === "GET" && pathname === "/api/jira/boards") {
+    if (!hasJiraCredentials()) {
+      return jsonResponse(res, 400, { error: "Primero guarda la conexión con Jira." });
+    }
+    try {
+      return jsonResponse(res, 200, { boards: await searchJiraBoards(searchParams?.get("query")) });
+    } catch (error) {
+      return jsonResponse(res, 502, { error: error.message });
     }
   }
 
@@ -751,11 +834,14 @@ async function handleApi(req, res, pathname, searchParams) {
         jiraSnapshot = myDayCache.payload;
       } else {
         try {
+          const generation = jiraCacheGeneration;
           jiraSnapshot = await fetchMyDaySnapshot();
-          myDayCache = {
-            expiresAt: now.getTime() + data.settings.metrics.cacheMinutes * 60 * 1000,
-            payload: jiraSnapshot
-          };
+          if (generation === jiraCacheGeneration) {
+            myDayCache = {
+              expiresAt: now.getTime() + data.settings.metrics.cacheMinutes * 60 * 1000,
+              payload: jiraSnapshot
+            };
+          }
         } catch (error) {
           jiraError = error.message;
         }
@@ -817,9 +903,10 @@ async function handleApi(req, res, pathname, searchParams) {
       return jsonResponse(res, 400, { error: configError });
     }
     try {
-      const [storyPointsFieldId, myself] = await Promise.all([
+      const [storyPointsFieldId, myself, boardColumnMap] = await Promise.all([
         resolveStoryPointsFieldId(),
-        resolveJiraMyself()
+        resolveJiraMyself(),
+        resolveBoardColumnMap()
       ]);
       const requestedSprintId = searchParams?.get("sprintId");
       let sprint = null;
@@ -837,7 +924,11 @@ async function handleApi(req, res, pathname, searchParams) {
       if (!sprint) {
         return jsonResponse(res, 200, { sprint: null, issues: [], user: myself });
       }
-      const issues = await fetchSprintIssues(sprint.id, storyPointsFieldId);
+      // Etapa según las columnas del tablero (y lo configurado en Ajustes), para ordenar como en Mi día.
+      const issues = (await fetchSprintIssues(sprint.id, storyPointsFieldId)).map((issue) => ({
+        ...issue,
+        stage: classifyStage(issue.statusId, issue.status, boardColumnMap)
+      }));
       return jsonResponse(res, 200, {
         sprint: {
           id: sprint.id,
@@ -864,6 +955,7 @@ async function handleApi(req, res, pathname, searchParams) {
     if (!forceRefresh && jiraMetricsCache.payload && jiraMetricsCache.expiresAt > now) {
       return jsonResponse(res, 200, jiraMetricsCache.payload);
     }
+    const generation = jiraCacheGeneration;
     try {
       const [storyPointsFieldId, myself, boardColumnMap, allSprints] = await Promise.all([
         resolveStoryPointsFieldId(),
@@ -898,10 +990,12 @@ async function handleApi(req, res, pathname, searchParams) {
         boardColumns: boardColumnMap?.columnNames || [],
         sprintEntries
       });
-      jiraMetricsCache = {
-        expiresAt: now + data.settings.metrics.cacheMinutes * 60 * 1000,
-        payload
-      };
+      if (generation === jiraCacheGeneration) {
+        jiraMetricsCache = {
+          expiresAt: now + data.settings.metrics.cacheMinutes * 60 * 1000,
+          payload
+        };
+      }
       return jsonResponse(res, 200, payload);
     } catch (error) {
       return jsonResponse(res, 502, { error: error.message });
@@ -1211,8 +1305,15 @@ function openBrowser(address) {
 async function startServer() {
   store = await ensureStore(DATA_DIR);
   data = await readData(store.dataPath);
+  const rawSettings = data.settings || {};
+  const legacyBoardId = String(process.env[JIRA_ENV_KEYS.boardId] || "").trim();
+  const migrateLegacyBoard = rawSettings.jira === undefined && /^\d+$/.test(legacyBoardId);
+  if (migrateLegacyBoard) {
+    // Instalación de un solo tablero: pasa a ser el primer tablero guardado (con sus ajustes de columnas).
+    rawSettings.jira = { activeBoardId: legacyBoardId, boards: [{ id: legacyBoardId }] };
+  }
   try {
-    data.settings = normalizeSettings(data.settings || {});
+    data.settings = normalizeSettings(rawSettings);
   } catch (error) {
     console.warn(`Configuración inválida en data.json, usando valores por defecto: ${error.message}`);
     data.settings = normalizeSettings({});
@@ -1220,6 +1321,11 @@ async function startServer() {
   data.reminders = normalizeStoredReminders(data.reminders);
   applySettings(data.settings);
   await createBackup(store.dataPath, store.backupsDir, backupKeep());
+  if (migrateLegacyBoard) {
+    // Se guarda ya: al guardar la conexión se borra JIRA_BOARD_ID de .env.local y no debe perderse el tablero.
+    await writeDataAtomic(store.dataPath, data);
+  }
+  fillMissingBoardNames().catch(() => {});
 
   notificationCenter = new NotificationCenter(path.join(DATA_DIR, "notifications.json"));
   await notificationCenter.load();

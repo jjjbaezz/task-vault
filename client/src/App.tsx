@@ -5,7 +5,6 @@ import {
   CalendarCheck2,
   CheckCircle2,
   ChevronRight,
-  Download,
   Moon,
   Plus,
   RefreshCw,
@@ -15,7 +14,6 @@ import {
   Star,
   Sun,
   Sunrise,
-  Upload,
   User,
   X,
   Zap
@@ -31,6 +29,7 @@ import type {
   MyDayResponse,
   Selection,
   Task,
+  TaskStatus,
   ToastItem,
   VaultEntry,
   ViewKey
@@ -44,12 +43,15 @@ import {
   getJiraStatusCategory,
   getJiraTypeCategory,
   getStoryPointsValue,
+  getJiraIssueStage,
   sortJiraIssues,
   sortTasks,
+  STATUS_LABELS,
   todayString,
   VAULT_TYPE_LABELS
 } from "./lib/utils";
 import { CommandPalette } from "./components/CommandPalette";
+import { CopyActions } from "./components/CopyActions";
 import { DetailPanel } from "./components/DetailPanel";
 import { MetricsDashboard } from "./components/MetricsDashboard";
 import { OverlayDropdown, type DropdownOption } from "./components/OverlayDropdown";
@@ -71,7 +73,6 @@ const VAULT_TITLES: Record<string, string> = {
   favorites: "Bóveda · Favoritos",
   all: "Bóveda · Todas",
   link: "Bóveda · Enlaces",
-  access: "Bóveda · Accesos",
   runbook: "Bóveda · Pasos",
   command: "Bóveda · Comandos",
   note: "Bóveda · Notas"
@@ -89,10 +90,17 @@ const VAULT_FILTERS: Array<{ view: ViewKey; label: string }> = [
   { view: "vault:all", label: "Todas" },
   { view: "vault:favorites", label: "Favoritos" },
   { view: "vault:link", label: "Enlaces" },
-  { view: "vault:access", label: "Accesos" },
   { view: "vault:runbook", label: "Pasos" },
   { view: "vault:command", label: "Comandos" },
   { view: "vault:note", label: "Notas" }
+];
+
+const JIRA_STAGE_FILTERS = [
+  { key: "dev", label: "En desarrollo" },
+  { key: "qa", label: "En QA" },
+  { key: "blocked", label: "Bloqueadas" },
+  { key: "todo", label: "Por empezar" },
+  { key: "done", label: "Terminadas" }
 ];
 
 const TYPE_FILTER_OPTIONS: DropdownOption[] = [
@@ -146,6 +154,7 @@ export default function App() {
   const [jiraIssues, setJiraIssues] = useState<JiraIssue[]>([]);
   const [jiraAssigneeFilter, setJiraAssigneeFilter] = useState("all");
   const [jiraTypeFilter, setJiraTypeFilter] = useState("all");
+  const [jiraStageFilter, setJiraStageFilter] = useState("all");
   const [jiraDetails, setJiraDetails] = useState<Record<string, JiraIssueDetail>>({});
   const [jiraDetailLoading, setJiraDetailLoading] = useState(false);
 
@@ -170,7 +179,7 @@ export default function App() {
 
   // Toasts
   const [toasts, setToasts] = useState<ToastItem[]>([]);
-  const importInputRef = useRef<HTMLInputElement>(null);
+  const [settingsPanelKey, setSettingsPanelKey] = useState(0);
   const layoutRef = useRef<HTMLDivElement>(null);
 
   const notify = useCallback(
@@ -496,6 +505,35 @@ export default function App() {
     setJiraError(null);
   }, []);
 
+  const jiraBoards = settings?.jira.boards ?? [];
+  const activeBoardId = settings?.jira.activeBoardId ?? "";
+
+  // Cambiar de tablero desde la barra lateral: se guarda y se recarga lo que se está viendo.
+  const handleBoardSwitch = useCallback(
+    async (boardId: string) => {
+      if (!boardId || boardId === activeBoardId) return;
+      try {
+        const res = await api.updateSettings({ jira: { activeBoardId: boardId } });
+        setSettings(res.settings);
+        handleJiraConnectionSaved();
+        setSettingsPanelKey((value) => value + 1);
+        const board = res.settings.jira.boards.find((item) => item.id === res.settings.jira.activeBoardId);
+        notify(`Tablero activo: ${board?.name || boardId}`, "success");
+        if (view === "jira:sprint") {
+          loadJiraSprint(null, false);
+          loadJiraSprintsList();
+        } else if (view === "jira:metrics") {
+          loadJiraMetrics(false);
+        } else if (view === "home:my-day") {
+          loadMyDay(false);
+        }
+      } catch (err) {
+        notify(err instanceof Error ? err.message : "No se pudo cambiar de tablero", "error");
+      }
+    },
+    [activeBoardId, handleJiraConnectionSaved, loadJiraMetrics, loadJiraSprint, loadJiraSprintsList, loadMyDay, notify, view]
+  );
+
   // Mi día: cargar al entrar y refrescar al cambiar tareas (Jira queda en caché del servidor)
   useEffect(() => {
     if (view === "home:my-day") loadMyDay(false);
@@ -560,7 +598,6 @@ export default function App() {
       "vault:all": getVaultByMode("all").length,
       "vault:favorites": getVaultByMode("favorites").length,
       "vault:link": getVaultByMode("link").length,
-      "vault:access": getVaultByMode("access").length,
       "vault:runbook": getVaultByMode("runbook").length,
       "vault:command": getVaultByMode("command").length,
       "vault:note": getVaultByMode("note").length,
@@ -570,7 +607,8 @@ export default function App() {
     [getTasksByMode, getVaultByMode, jiraIssues.length, jiraLoaded, metrics?.history.length, myDay?.jira?.attention.length]
   );
 
-  const filteredJiraIssues = useMemo(() => {
+  // Personas y tipo primero; el estado se aplica aparte para poder contar cuántas hay en cada grupo.
+  const jiraIssuesBeforeStage = useMemo(() => {
     return jiraIssues.filter((issue) => {
       let assigneeOk = true;
       if (jiraAssigneeFilter === "__unassigned__") {
@@ -587,6 +625,34 @@ export default function App() {
       return assigneeOk && typeOk;
     });
   }, [jiraIssues, jiraAssigneeFilter, jiraTypeFilter]);
+
+  const filteredJiraIssues = useMemo(() => {
+    if (jiraStageFilter === "all") return jiraIssuesBeforeStage;
+    return jiraIssuesBeforeStage.filter((issue) => {
+      const stage = getJiraIssueStage(issue);
+      return jiraStageFilter === "open" ? stage !== "done" : stage === jiraStageFilter;
+    });
+  }, [jiraIssuesBeforeStage, jiraStageFilter]);
+
+  const stageOptions = useMemo<DropdownOption[]>(() => {
+    const counts: Record<string, number> = { dev: 0, qa: 0, blocked: 0, todo: 0, done: 0 };
+    for (const issue of jiraIssuesBeforeStage) counts[getJiraIssueStage(issue)] += 1;
+    const open = jiraIssuesBeforeStage.length - counts.done;
+    return [
+      { key: "all", label: "Todos los estados", badge: String(jiraIssuesBeforeStage.length) },
+      { key: "open", label: "Sin terminar", badge: String(open) },
+      ...JIRA_STAGE_FILTERS.map(({ key, label }) => ({ key, label, badge: String(counts[key]) }))
+    ];
+  }, [jiraIssuesBeforeStage]);
+
+  const jiraFiltersActive =
+    jiraAssigneeFilter !== "all" || jiraTypeFilter !== "all" || jiraStageFilter !== "all";
+  const clearJiraFilters = () => {
+    setJiraAssigneeFilter("all");
+    setJiraTypeFilter("all");
+    setJiraStageFilter("all");
+    setSelection(null);
+  };
 
   const assigneeOptions = useMemo<DropdownOption[]>(() => {
     const names = [...new Set(jiraIssues.map((i) => i.assignee || "Sin asignar"))].sort((a, b) =>
@@ -649,11 +715,17 @@ export default function App() {
   }, [search, tasks, jiraIssues, vault]);
 
   // CRUD handlers
-  const handleToggleTaskStatus = async (task: Task) => {
-    const nextStatus = task.status === "done" ? "todo" : "done";
+  const handleChangeTaskStatus = async (task: Task, nextStatus: TaskStatus) => {
+    if (nextStatus === task.status) return;
     try {
       await api.updateTask(task.id, { ...task, status: nextStatus });
-      notify(nextStatus === "done" ? "Tarea marcada como hecha" : "Tarea reabierta", "success");
+      const message =
+        nextStatus === "done"
+          ? "Tarea marcada como hecha"
+          : task.status === "done"
+            ? `Tarea reabierta · ${STATUS_LABELS[nextStatus]}`
+            : `Estado: ${STATUS_LABELS[nextStatus]}`;
+      notify(message, "success");
       await loadData();
     } catch (err) {
       notify(err instanceof Error ? err.message : "Error actualizando tarea", "error");
@@ -767,24 +839,27 @@ export default function App() {
     }
   };
 
-  const handleImportFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
-    const raw = await file.text();
-    if (!confirm("Se reemplazarán los datos actuales. ¿Continuar?")) {
-      event.target.value = "";
-      return;
-    }
+  const importBackup = async (raw: string): Promise<boolean> => {
     try {
       await api.importData(raw);
-      event.target.value = "";
       setSelection(null);
       notify("Respaldo importado correctamente", "success");
       await loadData();
+      // Vuelve a montar Configuración para que muestre los ajustes del respaldo.
+      setSettingsPanelKey((value) => value + 1);
+      return true;
     } catch (err) {
       notify(err instanceof Error ? err.message : "Error importando archivo", "error");
+      return false;
     }
   };
+
+  const openBackupSettings = useCallback(() => {
+    handleViewChange("settings:general");
+    window.setTimeout(() => {
+      document.getElementById("settings-backups")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 350);
+  }, [handleViewChange]);
 
   // Resizer drag logic (drag left widens editor, drag right narrows)
   const handleResizerDown = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -931,17 +1006,29 @@ export default function App() {
             ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
             : "border-[var(--line)] bg-[var(--panel-soft)] text-[var(--muted)]";
 
+    const openIssue = () => {
+      setDraftTask(null);
+      setDraftVault(null);
+      setSelection({ kind: "jira", id: issue.key });
+    };
+
+    // div con rol de botón: dentro van los botones de copiar, y un <button> no puede contener otros.
     return (
-      <button
+      <div
         key={issue.key}
-        type="button"
-        onClick={() => {
-          setDraftTask(null);
-          setDraftVault(null);
-          setSelection({ kind: "jira", id: issue.key });
+        role="button"
+        tabIndex={0}
+        aria-label={`${issue.key} · ${issue.summary}`}
+        onClick={openIssue}
+        onKeyDown={(event) => {
+          if (event.target !== event.currentTarget) return;
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            openIssue();
+          }
         }}
         className={cn(
-          "relative w-full shrink-0 overflow-hidden rounded-xl border bg-[var(--card-bg)] py-3.5 pl-4 pr-3.5 text-left shadow-sm transition hover:bg-[var(--card-hover)]",
+          "group relative w-full shrink-0 cursor-pointer overflow-hidden rounded-xl border bg-[var(--card-bg)] py-3.5 pl-4 pr-3.5 text-left shadow-sm outline-none transition hover:bg-[var(--card-hover)] focus-visible:ring-2 focus-visible:ring-[var(--primary)]",
           active
             ? "border-[var(--primary)] bg-[color-mix(in_srgb,var(--card-bg)_92%,var(--primary)_8%)] ring-1 ring-[var(--primary)] shadow-md"
             : "border-[var(--line)] hover:border-[var(--line-strong)] hover:shadow-md"
@@ -951,7 +1038,15 @@ export default function App() {
 
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0 flex-1">
-            <div className="font-mono text-[11px] font-bold text-[var(--primary)]">{issue.key}</div>
+            <div className="flex min-h-5 items-center gap-2">
+              <span className="font-mono text-[11px] font-bold text-[var(--primary)]">{issue.key}</span>
+              <CopyActions
+                issueKey={issue.key}
+                title={issue.summary}
+                onCopied={notify}
+                className="opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100"
+              />
+            </div>
             <div className="mt-0.5 line-clamp-2 text-[14px] font-semibold leading-snug text-[var(--text)]">
               {issue.summary}
             </div>
@@ -1001,7 +1096,7 @@ export default function App() {
             <span className="truncate text-[12px] font-medium">{issue.assignee || "Sin asignar"}</span>
           </span>
         </div>
-      </button>
+      </div>
     );
   };
 
@@ -1107,36 +1202,6 @@ export default function App() {
           </button>
 
           <div className="mx-1 h-5 w-px bg-[var(--line)]" />
-
-          <button
-            type="button"
-            onClick={() => {
-              window.location.href = "/api/export";
-              notify("Exportando respaldo JSON...", "info");
-            }}
-            title="Exportar respaldo JSON"
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-xs font-medium text-[var(--muted)] transition hover:bg-[var(--panel-soft)] hover:text-[var(--text)]"
-          >
-            <Download className="h-3.5 w-3.5" />
-            <span className="hidden xl:inline">Exportar</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => importInputRef.current?.click()}
-            title="Importar respaldo JSON"
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-xs font-medium text-[var(--muted)] transition hover:bg-[var(--panel-soft)] hover:text-[var(--text)]"
-          >
-            <Upload className="h-3.5 w-3.5" />
-            <span className="hidden xl:inline">Importar</span>
-          </button>
-          <input
-            ref={importInputRef}
-            type="file"
-            accept="application/json"
-            onChange={handleImportFile}
-            className="hidden"
-          />
 
           <NotificationBell
             items={notifications.items}
@@ -1295,6 +1360,30 @@ export default function App() {
             </button>
             {openGroups.jira && (
               <div className="mt-0.5 grid gap-0.5 pl-2.5">
+                {jiraBoards.length > 1 ? (
+                  <label className="mb-1 block">
+                    <span className="sr-only">Tablero activo</span>
+                    <select
+                      value={activeBoardId}
+                      onChange={(e) => handleBoardSwitch(e.target.value)}
+                      title="Tablero activo"
+                      className="w-full truncate rounded-lg border border-[var(--line)] bg-[var(--panel-soft)] px-2 py-1.5 text-[12px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--line-strong)] focus:border-[var(--primary)] focus:outline-none"
+                    >
+                      {jiraBoards.map((board) => (
+                        <option key={board.id} value={board.id}>
+                          {board.name || `Tablero ${board.id}`}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : jiraBoards.length === 1 ? (
+                  <div
+                    className="mb-0.5 truncate px-2.5 text-[11.5px] text-[var(--muted)]"
+                    title={`Tablero activo: ${jiraBoards[0].name || jiraBoards[0].id}`}
+                  >
+                    {jiraBoards[0].name || `Tablero ${jiraBoards[0].id}`}
+                  </div>
+                ) : null}
                 <button
                   type="button"
                   onClick={() => handleViewChange("jira:sprint")}
@@ -1441,6 +1530,8 @@ export default function App() {
         {/* Main Content: Settings, Metrics Dashboard OR List + Detail Split */}
         {isSettingsView ? (
           <SettingsPanel
+            key={settingsPanelKey}
+            onImportData={importBackup}
             onNotify={notify}
             onSettingsSaved={handleSettingsSaved}
             onJiraConnectionSaved={handleJiraConnectionSaved}
@@ -1461,7 +1552,7 @@ export default function App() {
                   setDraftVault(null);
                   setSelection({ kind: "task", id: task.id });
                 }}
-                onToggleTask={handleToggleTaskStatus}
+                onChangeTaskStatus={handleChangeTaskStatus}
                 onDeleteTask={handleDeleteTask}
                 onNewTask={startNewTask}
                 onInspectIssue={(issue) => {
@@ -1643,6 +1734,16 @@ export default function App() {
                         }}
                       />
 
+                      <OverlayDropdown
+                        label="Estado"
+                        options={stageOptions}
+                        value={jiraStageFilter}
+                        onChange={(val) => {
+                          setJiraStageFilter(val);
+                          setSelection(null);
+                        }}
+                      />
+
                       {myDisplayName && (
                         <button
                           type="button"
@@ -1662,14 +1763,10 @@ export default function App() {
                         </button>
                       )}
 
-                      {(jiraAssigneeFilter !== "all" || jiraTypeFilter !== "all") && (
+                      {jiraFiltersActive && (
                         <button
                           type="button"
-                          onClick={() => {
-                            setJiraAssigneeFilter("all");
-                            setJiraTypeFilter("all");
-                            setSelection(null);
-                          }}
+                          onClick={clearJiraFilters}
                           className="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-medium text-[var(--muted)] hover:bg-[var(--panel-soft)] hover:text-[var(--text)]"
                         >
                           <X className="h-3.5 w-3.5" />
@@ -1714,7 +1811,7 @@ export default function App() {
                               setDraftVault(null);
                               setSelection({ kind: "task", id: result.item.id });
                             }}
-                            onToggleStatus={handleToggleTaskStatus}
+                            onChangeStatus={handleChangeTaskStatus}
                             onDelete={handleDeleteTask}
                           />
                         );
@@ -1769,7 +1866,7 @@ export default function App() {
                           setDraftVault(null);
                           setSelection({ kind: "task", id: task.id });
                         }}
-                        onToggleStatus={handleToggleTaskStatus}
+                        onChangeStatus={handleChangeTaskStatus}
                         onDelete={handleDeleteTask}
                       />
                     ))
@@ -1800,15 +1897,12 @@ export default function App() {
                     <div className="flex flex-1 flex-col items-center justify-center py-14 text-center">
                       <div className="text-sm font-bold">Sin historias para mostrar</div>
                       <p className="mt-1 max-w-xs text-xs text-[var(--muted)]">
-                        Prueba limpiando los filtros de responsable o tipo, o selecciona otro sprint.
+                        Prueba limpiando los filtros de responsable, tipo o estado, o selecciona otro sprint.
                       </p>
-                      {(jiraAssigneeFilter !== "all" || jiraTypeFilter !== "all") && (
+                      {jiraFiltersActive && (
                         <button
                           type="button"
-                          onClick={() => {
-                            setJiraAssigneeFilter("all");
-                            setJiraTypeFilter("all");
-                          }}
+                          onClick={clearJiraFilters}
                           className="mt-4 rounded-lg bg-[var(--primary)] px-3.5 py-1.5 text-xs font-semibold text-white"
                         >
                           Limpiar filtros
@@ -1825,7 +1919,7 @@ export default function App() {
                     </div>
                     <div className="text-sm font-bold">Bóveda vacía en esta categoría</div>
                     <p className="mt-1 max-w-xs text-xs text-[var(--muted)]">
-                      Guarda enlaces, accesos, comandos con variables, pasos o notas importantes.
+                      Guarda enlaces, comandos con variables, pasos o notas importantes.
                     </p>
                     <button
                       type="button"
@@ -1915,6 +2009,7 @@ export default function App() {
         onNewVault={startNewVault}
         onOpenMetrics={() => handleViewChange("jira:metrics")}
         onOpenSettings={() => handleViewChange("settings:general")}
+        onOpenBackups={openBackupSettings}
         onOpenMyDay={() => handleViewChange("home:my-day")}
         onToggleTheme={toggleTheme}
       />

@@ -1,6 +1,6 @@
 export type TaskPriority = "urgent" | "high" | "medium" | "low";
 export type TaskStatus = "todo" | "doing" | "blocked" | "done";
-export type VaultType = "link" | "access" | "runbook" | "command" | "note";
+export type VaultType = "link" | "runbook" | "command" | "note";
 
 export interface Task {
   id: string;
@@ -63,8 +63,11 @@ export interface AppSettings {
   metrics: {
     closedSprints: number;
     cacheMinutes: number;
-    /** nombre de columna en minúsculas → etapa asignada manualmente */
-    columnStages: Record<string, JiraStage>;
+  };
+  /** Tableros guardados; Sprint, Métricas y Mi día usan el activo. */
+  jira: {
+    activeBoardId: string;
+    boards: JiraBoardSetting[];
   };
   backups: {
     keep: number;
@@ -72,18 +75,42 @@ export interface AppSettings {
   };
 }
 
+/** Cambio parcial de configuración: cada sección puede venir incompleta. */
+export type AppSettingsUpdate = { [K in keyof AppSettings]?: Partial<AppSettings[K]> };
+
+export interface JiraBoardSetting {
+  id: string;
+  name: string;
+  projectKey: string;
+  /** nombre de columna en minúsculas → etapa asignada manualmente (propio de cada tablero) */
+  columnStages: Record<string, JiraStage>;
+}
+
+/** Tablero encontrado en Jira al buscar. */
+export interface JiraBoardSearchResult {
+  id: string;
+  name: string;
+  /** scrum | kanban | simple */
+  type: string;
+  projectKey: string;
+  projectName: string;
+}
+
 export interface JiraConnectionInfo {
   baseUrl: string;
   email: string;
+  /** tablero activo */
   boardId: string;
   hasToken: boolean;
+  /** hay credenciales: se pueden buscar tableros */
+  connected: boolean;
+  /** credenciales y tablero activo */
   configured: boolean;
 }
 
 export interface JiraConnectionInput {
   baseUrl: string;
   email: string;
-  boardId: string;
   /** vacío = conservar el token guardado */
   apiToken?: string;
 }
@@ -91,7 +118,6 @@ export interface JiraConnectionInput {
 export interface JiraConnectionTestResult {
   ok: boolean;
   user?: string | null;
-  board?: { id: number; name: string; type: string } | null;
   error?: string;
 }
 
@@ -133,6 +159,8 @@ export interface JiraIssue {
   storyPoints: number | null;
   updated: string | null;
   browseUrl: string | null;
+  /** Etapa según las columnas del tablero: dev, qa, blocked, todo o done. */
+  stage?: string;
 }
 
 export interface JiraComment {
@@ -237,7 +265,6 @@ export type ViewKey =
   | "vault:all"
   | "vault:favorites"
   | "vault:link"
-  | "vault:access"
   | "vault:runbook"
   | "vault:command"
   | "vault:note"

@@ -5,7 +5,7 @@ const os = require("node:os");
 const path = require("node:path");
 
 const { applyPlaceholders, extractPlaceholders, sortTasks } = require("../lib/core");
-const { createBackup, normalizeTask, normalizeVaultEntry, writeDataAtomic } = require("../lib/store");
+const { createBackup, normalizeTask, normalizeVaultEntry, readData, writeDataAtomic } = require("../lib/store");
 const {
   analyzeIssueChangelog,
   buildBoardColumnMap,
@@ -244,4 +244,16 @@ test("normalizers keep original dates when the record is its own existing copy (
   assert.equal(normalized.completedAt, stamp);
   const entry = { id: "v1", title: "y", type: "link", createdAt: stamp };
   assert.equal(normalizeVaultEntry(entry, entry).createdAt, stamp);
+});
+
+test("el tipo eliminado 'access' se convierte en enlace al normalizar y al leer", async () => {
+  assert.equal(normalizeVaultEntry({ title: "Jira", type: "access" }).type, "link");
+  assert.throws(() => normalizeVaultEntry({ title: "x", type: "otro" }), /Invalid vault type/);
+
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "tv-access-"));
+  const file = path.join(dir, "data.json");
+  await fs.writeFile(file, JSON.stringify({ tasks: [], vault: [{ id: "a", title: "Jira", type: "access" }] }));
+  const data = await readData(file);
+  assert.equal(data.vault[0].type, "link");
+  await fs.rm(dir, { recursive: true, force: true });
 });

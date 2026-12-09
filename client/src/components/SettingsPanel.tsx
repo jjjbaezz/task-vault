@@ -1,15 +1,18 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Archive,
   BarChart3,
   CheckCircle2,
   Columns3,
+  Download,
+  HardDrive,
   LayoutDashboard,
   Link2,
   PlugZap,
   RefreshCw,
   Save,
   Sunrise,
+  Upload,
   XCircle
 } from "lucide-react";
 import type {
@@ -23,6 +26,7 @@ import type {
 } from "../types";
 import { api } from "../lib/api";
 import { cn } from "../lib/utils";
+import { JiraBoardsSection } from "./JiraBoardsSection";
 import { NotificationSettingsSection, RemindersSection } from "./NotificationSettings";
 import {
   hintClass,
@@ -39,6 +43,8 @@ interface SettingsPanelProps {
   /** Se llama tras guardar, para que la app recargue lo que dependa de la configuración. */
   onSettingsSaved: (settings: AppSettings) => void;
   onJiraConnectionSaved: () => void;
+  /** Reemplaza todos los datos por los del respaldo; devuelve true si se importó. */
+  onImportData: (raw: string) => Promise<boolean>;
 }
 
 const STAGE_LABELS: Record<JiraStage, string> = {
@@ -64,14 +70,38 @@ const DEFAULT_VIEW_OPTIONS: Array<{ value: ViewKey; label: string }> = [
   { value: "vault:favorites", label: "Bóveda · Favoritos" }
 ];
 
-export function SettingsPanel({ onNotify, onSettingsSaved, onJiraConnectionSaved }: SettingsPanelProps) {
+export function SettingsPanel({
+  onNotify,
+  onSettingsSaved,
+  onJiraConnectionSaved,
+  onImportData
+}: SettingsPanelProps) {
+  const importInputRef = useRef<HTMLInputElement>(null);
+  const [importing, setImporting] = useState(false);
+
+  const handleImportFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    const raw = await file.text();
+    if (!confirm(`Se reemplazarán TODOS tus datos actuales por los de "${file.name}". Antes se guarda una copia automática. ¿Continuar?`)) {
+      return;
+    }
+    setImporting(true);
+    try {
+      await onImportData(raw);
+    } finally {
+      setImporting(false);
+    }
+  };
+
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saved, setSaved] = useState<AppSettings | null>(null);
   const [draft, setDraft] = useState<AppSettings | null>(null);
   const [saving, setSaving] = useState(false);
 
   const [jira, setJira] = useState<JiraConnectionInfo | null>(null);
-  const [jiraForm, setJiraForm] = useState({ baseUrl: "", email: "", boardId: "", apiToken: "" });
+  const [jiraForm, setJiraForm] = useState({ baseUrl: "", email: "", apiToken: "" });
   const [jiraSaving, setJiraSaving] = useState(false);
   const [jiraTesting, setJiraTesting] = useState(false);
   const [jiraTest, setJiraTest] = useState<JiraConnectionTestResult | null>(null);
@@ -106,7 +136,6 @@ export function SettingsPanel({ onNotify, onSettingsSaved, onJiraConnectionSaved
         setJiraForm({
           baseUrl: res.jira.baseUrl,
           email: res.jira.email,
-          boardId: res.jira.boardId,
           apiToken: ""
         });
         if (res.jira.configured) loadColumns();
@@ -128,7 +157,6 @@ export function SettingsPanel({ onNotify, onSettingsSaved, onJiraConnectionSaved
     jira &&
       (jiraForm.baseUrl !== jira.baseUrl ||
         jiraForm.email !== jira.email ||
-        jiraForm.boardId !== jira.boardId ||
         jiraForm.apiToken !== "")
   );
 
@@ -136,16 +164,67 @@ export function SettingsPanel({ onNotify, onSettingsSaved, onJiraConnectionSaved
     setDraft((prev) => (prev ? { ...prev, [section]: { ...prev[section], ...patch } } : prev));
   };
 
+  // Las asignaciones de columnas son de cada tablero: se editan las del activo.
   const setColumnStage = (columnName: string, stage: JiraStage | "auto") => {
     setDraft((prev) => {
       if (!prev) return prev;
       const key = columnName.trim().toLowerCase();
-      const next = { ...prev.metrics.columnStages };
-      if (stage === "auto") delete next[key];
-      else next[key] = stage;
-      return { ...prev, metrics: { ...prev.metrics, columnStages: next } };
+      const boards = prev.jira.boards.map((board) => {
+        if (board.id !== prev.jira.activeBoardId) return board;
+        const next = { ...board.columnStages };
+        if (stage === "auto") delete next[key];
+        else next[key] = stage;
+        return { ...board, columnStages: next };
+      });
+      return { ...prev, jira: { ...prev.jira, boards } };
     });
   };
+
+  // Agregar, quitar o activar un tablero se guarda al momento (no espera a "Guardar cambios").
+  const saveBoards = async (next: Partial<AppSettings["jira"]>) => {
+    if (!saved) return;
+    const before = saved.jira;
+    try {
+      const res = await api.updateSettings({ jira: next });
+      const after = res.settings.jira;
+      setSaved(res.settings);
+      // Conserva ajustes de columnas sin guardar de los tableros que siguen en la lista.
+      setDraft((prev) =>
+        prev
+          ? {
+              ...prev,
+              jira: {
+                ...after,
+                boards: after.boards.map((board) => ({
+                  ...board,
+                  columnStages:
+                    prev.jira.boards.find((item) => item.id === board.id)?.columnStages ?? board.columnStages
+                }))
+              }
+            }
+          : res.settings
+      );
+      setJira(res.jira);
+      onSettingsSaved(res.settings);
+      if (after.activeBoardId !== before.activeBoardId) {
+        onJiraConnectionSaved();
+        setColumns(null);
+        if (res.jira.configured) loadColumns();
+      }
+      const activeName = after.boards.find((board) => board.id === after.activeBoardId)?.name;
+      if (next.activeBoardId) {
+        onNotify(`Tablero activo: ${activeName || after.activeBoardId}`, "success");
+      } else if (after.boards.length > before.boards.length) {
+        onNotify(before.boards.length === 0 ? `Tablero «${activeName}» listo` : "Tablero agregado", "success");
+      } else {
+        onNotify("Tablero quitado", "success");
+      }
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : "No se pudo guardar el tablero", "error");
+    }
+  };
+
+  const activeDraftBoard = draft?.jira.boards.find((board) => board.id === draft.jira.activeBoardId) || null;
 
   const handleSave = async () => {
     if (!draft) return;
@@ -184,7 +263,6 @@ export function SettingsPanel({ onNotify, onSettingsSaved, onJiraConnectionSaved
       setJiraForm({
         baseUrl: res.jira.baseUrl,
         email: res.jira.email,
-        boardId: res.jira.boardId,
         apiToken: ""
       });
       onJiraConnectionSaved();
@@ -254,13 +332,13 @@ export function SettingsPanel({ onNotify, onSettingsSaved, onJiraConnectionSaved
               <span
                 className={cn(
                   "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold",
-                  jira.configured
+                  jira.connected
                     ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
                     : "border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300"
                 )}
               >
-                {jira.configured ? <CheckCircle2 className="h-3.5 w-3.5" /> : <XCircle className="h-3.5 w-3.5" />}
-                {jira.configured ? "Configurada" : "Sin configurar"}
+                {jira.connected ? <CheckCircle2 className="h-3.5 w-3.5" /> : <XCircle className="h-3.5 w-3.5" />}
+                {jira.connected ? "Configurada" : "Sin configurar"}
               </span>
             }
           >
@@ -278,7 +356,7 @@ export function SettingsPanel({ onNotify, onSettingsSaved, onJiraConnectionSaved
                   className={inputClass}
                 />
               </div>
-              <div className="grid gap-1.5">
+              <div className="grid gap-1.5 sm:col-span-2">
                 <label htmlFor="jira-email" className={labelClass}>
                   Correo
                 </label>
@@ -290,20 +368,6 @@ export function SettingsPanel({ onNotify, onSettingsSaved, onJiraConnectionSaved
                   placeholder="tu-correo@empresa.com"
                   className={inputClass}
                 />
-              </div>
-              <div className="grid gap-1.5">
-                <label htmlFor="jira-board" className={labelClass}>
-                  ID del tablero
-                </label>
-                <input
-                  id="jira-board"
-                  inputMode="numeric"
-                  value={jiraForm.boardId}
-                  onChange={(e) => setJiraForm((f) => ({ ...f, boardId: e.target.value }))}
-                  placeholder="123"
-                  className={inputClass}
-                />
-                <span className={hintClass}>Es el número que aparece en la URL del tablero: …/boards/123</span>
               </div>
               <div className="grid gap-1.5 sm:col-span-2">
                 <label htmlFor="jira-token" className={labelClass}>
@@ -335,8 +399,7 @@ export function SettingsPanel({ onNotify, onSettingsSaved, onJiraConnectionSaved
               >
                 {jiraTest.ok ? (
                   <>
-                    Conexión correcta{jiraTest.user ? ` como ${jiraTest.user}` : ""}
-                    {jiraTest.board ? ` · Tablero «${jiraTest.board.name}»` : ""}.
+                    Conexión correcta{jiraTest.user ? ` como ${jiraTest.user}` : ""}.
                     {jiraDirty && " Recuerda guardar la conexión."}
                   </>
                 ) : (
@@ -365,11 +428,15 @@ export function SettingsPanel({ onNotify, onSettingsSaved, onJiraConnectionSaved
             </div>
           </Section>
 
+          {saved && (
+            <JiraBoardsSection boards={saved.jira} connected={jira.connected} onSave={saveBoards} />
+          )}
+
           {/* Board columns → stages */}
           <Section
             icon={<Columns3 className="h-4 w-4" />}
-            title="Columnas del tablero"
-            description="Indica en qué etapa está cada columna de tu tablero. Las métricas usan esto para medir el tiempo en desarrollo y en QA, y para detectar historias devueltas (de QA o Hecho a Desarrollo)."
+            title={activeDraftBoard?.name ? `Columnas de «${activeDraftBoard.name}»` : "Columnas del tablero"}
+            description="Indica en qué etapa está cada columna del tablero activo; cada tablero guarda las suyas. Las métricas usan esto para medir el tiempo en desarrollo y en QA, y para detectar historias devueltas (de QA o Hecho a Desarrollo)."
             actions={
               jira.configured && (
                 <button type="button" onClick={loadColumns} disabled={columnsLoading} className={secondaryButton}>
@@ -380,7 +447,11 @@ export function SettingsPanel({ onNotify, onSettingsSaved, onJiraConnectionSaved
             }
           >
             {!jira.configured ? (
-              <p className={hintClass}>Configura la conexión con Jira para ver las columnas de tu tablero.</p>
+              <p className={hintClass}>
+                {jira.connected
+                  ? "Agrega un tablero para ver sus columnas."
+                  : "Configura la conexión con Jira para ver las columnas de tu tablero."}
+              </p>
             ) : columnsError ? (
               <p className="text-xs text-red-500">{columnsError}</p>
             ) : !columns ? (
@@ -400,7 +471,7 @@ export function SettingsPanel({ onNotify, onSettingsSaved, onJiraConnectionSaved
                   <tbody>
                     {columns.map((column) => {
                       const key = column.name.trim().toLowerCase();
-                      const manual = draft.metrics.columnStages[key];
+                      const manual = activeDraftBoard?.columnStages[key];
                       return (
                         <tr key={column.name} className="border-t border-[var(--line)]">
                           <td className="px-3.5 py-2.5 font-semibold text-[var(--text)]">{column.name}</td>
@@ -488,12 +559,12 @@ export function SettingsPanel({ onNotify, onSettingsSaved, onJiraConnectionSaved
           <Section
             icon={<Sunrise className="h-4 w-4" />}
             title="Mi día"
-            description="Cuándo una historia aparece en «Necesita tu atención» por llevar demasiado tiempo sin moverse."
+            description="Cuándo una historia aparece en «Necesita tu atención» por llevar demasiado tiempo sin moverse o bloqueada."
           >
             <NumberField
               id="myday-stale"
               label="Días sin moverse"
-              hint="En desarrollo o QA"
+              hint="En desarrollo, QA o bloqueada"
               value={draft.myDay.staleDays}
               min={1}
               max={30}
@@ -508,6 +579,64 @@ export function SettingsPanel({ onNotify, onSettingsSaved, onJiraConnectionSaved
           />
 
           <RemindersSection onNotify={onNotify} />
+
+          {/* Export / import */}
+          <Section
+            id="settings-backups"
+            icon={<HardDrive className="h-4 w-4" />}
+            title="Exportar e importar"
+            description="Copia manual de todos tus datos en un archivo JSON: para guardarla aparte o pasarte a otro equipo."
+          >
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="flex flex-col gap-2 rounded-xl border border-[var(--line)] bg-[var(--panel-soft)] p-4">
+                <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--text)]">
+                  <Download className="h-4 w-4 text-[var(--primary)]" />
+                  Exportar
+                </div>
+                <p className={hintClass}>
+                  Descarga tareas, Bóveda, recordatorios y configuración. El token de Jira no se incluye.
+                </p>
+                <a
+                  href="/api/export"
+                  download
+                  onClick={() => onNotify("Descargando respaldo…", "info")}
+                  className={cn(secondaryButton, "mt-auto self-start")}
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Descargar respaldo
+                </a>
+              </div>
+              <div className="flex flex-col gap-2 rounded-xl border border-[var(--line)] bg-[var(--panel-soft)] p-4">
+                <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--text)]">
+                  <Upload className="h-4 w-4 text-[var(--primary)]" />
+                  Importar
+                </div>
+                <p className={hintClass}>
+                  Reemplaza todos tus datos por los del archivo (no los mezcla). Antes se guarda una copia automática en{" "}
+                  <code className="font-mono">data/backups</code>.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => importInputRef.current?.click()}
+                  disabled={importing}
+                  className={cn(secondaryButton, "mt-auto self-start")}
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  {importing ? "Importando…" : "Elegir archivo…"}
+                </button>
+                <input
+                  ref={importInputRef}
+                  type="file"
+                  accept="application/json,.json"
+                  onChange={handleImportFile}
+                  className="hidden"
+                />
+              </div>
+            </div>
+            <p className={cn(hintClass, "mt-3")}>
+              Ojo: la Bóveda se guarda sin cifrar en el archivo exportado. No lo dejes en carpetas compartidas.
+            </p>
+          </Section>
 
           {/* Backups */}
           <Section

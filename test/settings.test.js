@@ -2,6 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
   DEFAULT_SETTINGS,
+  getActiveBoard,
   normalizeJiraConfig,
   normalizeSettings,
   updateEnvContent
@@ -17,7 +18,8 @@ test("normalizeSettings fills defaults and keeps current values for missing fiel
   assert.deepEqual(first, {
     general: { defaultView: "home:my-day" },
     myDay: { staleDays: 3 },
-    metrics: { closedSprints: 5, cacheMinutes: 2, columnStages: {} },
+    metrics: { closedSprints: 5, cacheMinutes: 2 },
+    jira: { activeBoardId: "", boards: [] },
     backups: { keep: 30, everyNChanges: 15 },
     notifications: {
       native: true,
@@ -45,22 +47,64 @@ test("normalizeSettings clamps numbers and rejects invalid views and stages", ()
 
   assert.throws(() => normalizeSettings({ general: { defaultView: "hack" } }), /Invalid default view/);
   assert.throws(
-    () => normalizeSettings({ metrics: { columnStages: { Testing: "nope" } } }),
+    () => normalizeSettings({ jira: { boards: [{ id: "1", columnStages: { Testing: "nope" } }] } }),
     /Invalid stage/
   );
+  assert.throws(() => normalizeSettings({ jira: { boards: [{ id: "abc" }] } }), /numérico/);
 });
 
-test("column stage overrides are lowercased and 'auto' removes them", () => {
+test("column stage overrides are per board, lowercased, and 'auto' removes them", () => {
   const withOverride = normalizeSettings({
-    metrics: { columnStages: { " Ready For PO ": "qa", Inspection: "qa" } }
+    jira: {
+      activeBoardId: "12",
+      boards: [
+        { id: "12", name: "Core", columnStages: { " Ready For PO ": "qa", Inspection: "qa" } },
+        { id: "34", name: "Pagos", columnStages: { "Ready for PO": "todo" } }
+      ]
+    }
   });
-  assert.deepEqual(withOverride.metrics.columnStages, { "ready for po": "qa", inspection: "qa" });
+  assert.deepEqual(getActiveBoard(withOverride).columnStages, { "ready for po": "qa", inspection: "qa" });
+  assert.deepEqual(withOverride.jira.boards[1].columnStages, { "ready for po": "todo" });
 
   const cleared = normalizeSettings(
-    { metrics: { columnStages: { "ready for po": "auto" } } },
+    { jira: { boards: [{ id: "12", columnStages: { "ready for po": "auto" } }, { id: "34" }] } },
     withOverride
   );
-  assert.deepEqual(cleared.metrics.columnStages, {});
+  assert.deepEqual(cleared.jira.boards[0].columnStages, {});
+  // Un tablero enviado sin columnStages conserva los suyos (y su nombre).
+  assert.deepEqual(cleared.jira.boards[1], withOverride.jira.boards[1]);
+});
+
+test("switching or removing boards keeps a valid active board", () => {
+  const base = normalizeSettings({ jira: { boards: [{ id: "12", name: "Core" }, { id: "34", name: "Pagos" }] } });
+  assert.equal(base.jira.activeBoardId, "12", "sin activo elegido se usa el primero");
+
+  const switched = normalizeSettings({ jira: { activeBoardId: "34" } }, base);
+  assert.equal(switched.jira.activeBoardId, "34");
+  assert.equal(switched.jira.boards.length, 2);
+
+  assert.equal(normalizeSettings({ jira: { activeBoardId: "99" } }, base).jira.activeBoardId, "12");
+
+  const removed = normalizeSettings({ jira: { boards: [{ id: "12" }] } }, switched);
+  assert.equal(removed.jira.activeBoardId, "12", "al quitar el activo pasa al que queda");
+  assert.equal(normalizeSettings({ jira: { boards: [] } }, removed).jira.activeBoardId, "");
+
+  const duplicates = normalizeSettings({ jira: { boards: [{ id: "12" }, { id: "12" }] } });
+  assert.equal(duplicates.jira.boards.length, 1);
+});
+
+test("legacy single-board column stages move to the active board", () => {
+  // data.json o respaldos de la versión anterior: metrics.columnStages sin tableros por separado.
+  const migrated = normalizeSettings({
+    metrics: { closedSprints: 6, columnStages: { Review: "qa" } },
+    jira: { activeBoardId: "12", boards: [{ id: "12" }] }
+  });
+  assert.deepEqual(getActiveBoard(migrated).columnStages, { review: "qa" });
+  assert.equal("columnStages" in migrated.metrics, false);
+  assert.equal(migrated.metrics.closedSprints, 6);
+
+  // Sin tableros guardados no hay a dónde migrar: se descarta sin error.
+  assert.deepEqual(normalizeSettings({ metrics: { columnStages: { Review: "qa" } } }).jira.boards, []);
 });
 
 test("classifyColumnName honours manual overrides before keywords", () => {
@@ -86,8 +130,7 @@ test("normalizeJiraConfig validates input and keeps the saved token when none is
   const current = {
     baseUrl: "https://acme.atlassian.net",
     email: "me@acme.com",
-    apiToken: "secret",
-    boardId: "12"
+    apiToken: "secret"
   };
   const next = normalizeJiraConfig({ baseUrl: "https://other.atlassian.net///", apiToken: "" }, current);
   assert.equal(next.baseUrl, "https://other.atlassian.net");
@@ -95,7 +138,8 @@ test("normalizeJiraConfig validates input and keeps the saved token when none is
   assert.equal(next.email, "me@acme.com");
 
   assert.throws(() => normalizeJiraConfig({ baseUrl: "ftp://x" }, current), /https/);
-  assert.throws(() => normalizeJiraConfig({ boardId: "12a" }, current), /numérico/);
+  // El tablero ya no es parte de la conexión (se guarda en settings.jira).
+  assert.equal("boardId" in normalizeJiraConfig({ boardId: "12" }, current), false);
   assert.throws(() => normalizeJiraConfig({ apiToken: 'a"b' }, current), /Invalid characters/);
 });
 

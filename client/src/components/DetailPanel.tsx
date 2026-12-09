@@ -30,6 +30,7 @@ import {
   STATUS_LABELS,
   VAULT_TYPE_LABELS
 } from "../lib/utils";
+import { CopyActions } from "./CopyActions";
 import { DatePicker } from "./DatePicker";
 
 interface DetailPanelProps {
@@ -417,7 +418,7 @@ export function DetailPanel({
                 onChange={(e) => setVaultType(e.target.value as VaultType)}
                 className={inputClass}
               >
-                {(["link", "access", "runbook", "command", "note"] as VaultType[]).map((t) => (
+                {(["link", "runbook", "command", "note"] as VaultType[]).map((t) => (
                   <option key={t} value={t}>
                     {VAULT_TYPE_LABELS[t]}
                   </option>
@@ -548,8 +549,11 @@ export function DetailPanel({
         <div className="flex flex-1 flex-col gap-4 overflow-y-auto p-4">
           <div className="grid gap-2">
             <div className="flex items-center justify-between gap-2">
-              <span className="rounded-md border border-[var(--primary-border)] bg-[var(--primary-soft)] px-2 py-0.5 font-mono text-xs font-bold text-[var(--primary)]">
-                {jiraIssue.key}
+              <span className="flex min-w-0 flex-wrap items-center gap-2">
+                <span className="rounded-md border border-[var(--primary-border)] bg-[var(--primary-soft)] px-2 py-0.5 font-mono text-xs font-bold text-[var(--primary)]">
+                  {jiraIssue.key}
+                </span>
+                <CopyActions issueKey={jiraIssue.key} title={jiraIssue.summary} onCopied={onNotify} />
               </span>
               {(jiraDetail?.browseUrl || jiraIssue.browseUrl) && (
                 <a

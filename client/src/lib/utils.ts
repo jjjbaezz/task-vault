@@ -22,7 +22,6 @@ export const PRIORITY_LABELS: Record<TaskPriority, string> = {
 
 export const VAULT_TYPE_LABELS: Record<VaultType, string> = {
   link: "Enlace",
-  access: "Acceso",
   runbook: "Pasos",
   command: "Comando",
   note: "Nota"
@@ -144,8 +143,24 @@ export function getStoryPointsValue(storyPoints: number | string | null | undefi
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+// Mismo orden que "Mi sprint" en Mi día: primero lo que está en desarrollo.
+const JIRA_STAGE_ORDER: Record<string, number> = { dev: 0, qa: 1, blocked: 2, todo: 3, done: 4 };
+const STATUS_CATEGORY_STAGE = { progress: "dev", waiting: "blocked", todo: "todo", done: "done" } as const;
+
+/** Grupo de estado de una historia: dev, qa, blocked, todo o done. */
+export function getJiraIssueStage(issue: JiraIssue): string {
+  const stage = issue.stage || STATUS_CATEGORY_STAGE[getJiraStatusCategory(issue.status)];
+  return stage in JIRA_STAGE_ORDER ? stage : "todo";
+}
+
+function jiraStageRank(issue: JiraIssue): number {
+  return JIRA_STAGE_ORDER[getJiraIssueStage(issue)];
+}
+
 export function sortJiraIssues(issues: JiraIssue[]): JiraIssue[] {
   return [...issues].sort((a, b) => {
+    const stage = jiraStageRank(a) - jiraStageRank(b);
+    if (stage !== 0) return stage;
     const prio = getJiraPriorityRank(a.priority) - getJiraPriorityRank(b.priority);
     if (prio !== 0) return prio;
     const ptsA = getStoryPointsValue(a.storyPoints);

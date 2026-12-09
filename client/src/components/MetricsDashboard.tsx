@@ -28,6 +28,7 @@ import {
 } from "recharts";
 import type { JiraAnalyzedIssue, JiraIssue, JiraMetricsPayload, JiraSprint } from "../types";
 import { cn, daysRemaining, getInitials } from "../lib/utils";
+import { InfoPopover } from "./InfoPopover";
 import { OverlayDropdown, type DropdownOption } from "./OverlayDropdown";
 
 interface MetricsDashboardProps {
@@ -404,14 +405,34 @@ export function MetricsDashboard({
     <div className="flex flex-1 flex-col overflow-hidden bg-[var(--list-bg)]">
       {/* Sticky Header */}
       <div className="relative z-20 flex flex-wrap items-center justify-between gap-3 border-b border-[var(--line)] bg-[var(--chrome)] px-5 py-3">
-        <div className="min-w-0">
-          <h1 className="text-[15px] font-bold tracking-tight text-[var(--text)]">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <h1 className="truncate text-[15px] font-bold tracking-tight text-[var(--text)]">
             Métricas y Desempeño · {scopeLabel}
           </h1>
-          <p className="mt-0.5 text-xs text-[var(--muted)]">
-            Basado en changelog real de los últimos {metrics?.history.length || 0} sprints (flujo{" "}
-            {metrics?.boardColumns?.length ? metrics.boardColumns.join(" → ") : "Jira"})
-          </p>
+          <InfoPopover label="¿De dónde salen estas métricas?" title="De dónde salen estas métricas">
+            <p>
+              Se calculan con el historial real de cambios de Jira (changelog) de los últimos{" "}
+              <strong className="text-[var(--text)]">{metrics?.history.length || 0} sprints</strong>: cuándo entró
+              cada historia a cada columna y cuánto tiempo estuvo ahí.
+            </p>
+            {metrics?.boardColumns?.length ? (
+              <>
+                <div className="mt-2.5 text-[10.5px] font-bold uppercase tracking-wider text-[var(--muted)]">
+                  Flujo del tablero
+                </div>
+                <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                  {metrics.boardColumns.map((column, index) => (
+                    <span key={column} className="inline-flex items-center gap-1">
+                      {index > 0 && <span className="text-[var(--muted)]">→</span>}
+                      <span className="rounded-md border border-[var(--line)] bg-[var(--panel-soft)] px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--text)]">
+                        {column}
+                      </span>
+                    </span>
+                  ))}
+                </div>
+              </>
+            ) : null}
+          </InfoPopover>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -456,7 +477,24 @@ export function MetricsDashboard({
             {/* KPI 1: Avance & Ritmo */}
             <div className="rounded-2xl border border-[var(--line)] bg-[var(--card-bg)] p-4 shadow-sm">
               <div className="flex items-center justify-between text-xs font-semibold text-[var(--muted)]">
-                <span>Avance y Ritmo</span>
+                <span className="flex items-center gap-0.5">
+                  <span>Avance y Ritmo</span>
+                  <InfoPopover label="¿Qué mide Avance y Ritmo?" title="Avance y Ritmo">
+                    <p>
+                      Story Points terminados sobre el total del sprint. Usa los puntos actuales de cada ítem, incluidos los
+                      que se agregaron después de empezar.
+                    </p>
+                    <p className="mt-1.5">
+                      <strong className="text-[var(--text)]">La marca vertical</strong> de la barra es el tiempo que ya
+                      pasó del sprint (solo en el sprint activo). Si la barra va por detrás de la marca, vas más lento de lo
+                      necesario para terminar a tiempo.
+                    </p>
+                    <p className="mt-1.5">
+                      <strong className="text-[var(--text)]">Carry-over:</strong> ítems que ya estaban en el sprint anterior
+                      y no se terminaron ahí.
+                    </p>
+                  </InfoPopover>
+                </span>
                 <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-500/12 text-blue-500">
                   <Target className="h-4 w-4" />
                 </span>
@@ -508,7 +546,21 @@ export function MetricsDashboard({
             {/* KPI 2: Velocity Promedio */}
             <div className="rounded-2xl border border-[var(--line)] bg-[var(--card-bg)] p-4 shadow-sm">
               <div className="flex items-center justify-between text-xs font-semibold text-[var(--muted)]">
-                <span>Velocity Promedio</span>
+                <span className="flex items-center gap-0.5">
+                  <span>Velocity Promedio</span>
+                  <InfoPopover label="¿Qué mide la Velocity?" title="Velocity promedio">
+                    <p>
+                      Promedio de Story Points terminados por sprint en los sprints ya cerrados que se cargaron. El sprint
+                      activo no cuenta porque todavía no termina.
+                    </p>
+                    <p className="mt-1.5">
+                      <strong className="text-[var(--text)]">El % de tendencia</strong> compara la mitad más reciente de esos
+                      sprints con la mitad más antigua: verde si ahora terminas más, rojo si terminas menos. Aparece a partir de
+                      4 sprints cerrados.
+                    </p>
+                    <p className="mt-1.5">Respeta el filtro de Persona.</p>
+                  </InfoPopover>
+                </span>
                 <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-500/12 text-indigo-500">
                   <TrendingUp className="h-4 w-4" />
                 </span>
@@ -553,7 +605,22 @@ export function MetricsDashboard({
             {/* KPI 3: Calidad / First-Time-Right (Solo Stories) */}
             <div className="rounded-2xl border border-[var(--line)] bg-[var(--card-bg)] p-4 shadow-sm">
               <div className="flex items-center justify-between text-xs font-semibold text-[var(--muted)]">
-                <span>Calidad · Solo Stories</span>
+                <span className="flex items-center gap-0.5">
+                  <span>Calidad · Solo Stories</span>
+                  <InfoPopover label="¿Qué es First-Time-Right?" title="First-Time-Right">
+                    <p>
+                      De las Stories que llegaron a QA/Inspection o a Done, el % que <strong className="text-[var(--text)]">nunca
+                      fue devuelto</strong>.
+                    </p>
+                    <p className="mt-1.5">
+                      <strong className="text-[var(--text)]">Devuelta</strong> = pasó de QA/Inspection o Done de vuelta a
+                      desarrollo (por ejemplo, In Progress o Fixing).
+                    </p>
+                    <p className="mt-1.5">
+                      Bugs y Tasks no cuentan. Si todavía ninguna Story llegó a QA, se muestra 100%.
+                    </p>
+                  </InfoPopover>
+                </span>
                 <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500/12 text-emerald-500">
                   <ShieldCheck className="h-4 w-4" />
                 </span>
@@ -586,7 +653,26 @@ export function MetricsDashboard({
             {/* KPI 4: Cycle Time & Aging WIP */}
             <div className="rounded-2xl border border-[var(--line)] bg-[var(--card-bg)] p-4 shadow-sm">
               <div className="flex items-center justify-between text-xs font-semibold text-[var(--muted)]">
-                <span>Tiempo de Ciclo</span>
+                <span className="flex items-center gap-0.5">
+                  <span>Tiempo de Ciclo</span>
+                  <InfoPopover label="¿Qué mide el Tiempo de Ciclo?" title="Tiempo de ciclo">
+                    <p>
+                      Días desde que un ítem entró por primera vez a desarrollo hasta que llegó a Done. Solo cuenta lo
+                      terminado.
+                    </p>
+                    <p className="mt-1.5">
+                      Se usa la <strong className="text-[var(--text)]">mediana</strong> (el valor del medio), así un ítem
+                      atascado durante semanas no infla el número.
+                    </p>
+                    <p className="mt-1.5">
+                      <strong className="text-[var(--text)]">Dev · QA · Bloq:</strong> mediana de días en cada etapa.
+                    </p>
+                    <p className="mt-1.5">
+                      <strong className="text-[var(--text)]">WIP estancado:</strong> ítems en curso que llevan 3 días o más
+                      sin cambiar de estado. Son días de calendario, fines de semana incluidos.
+                    </p>
+                  </InfoPopover>
+                </span>
                 <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-amber-500/12 text-amber-500">
                   <Clock className="h-4 w-4" />
                 </span>

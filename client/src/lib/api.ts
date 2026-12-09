@@ -1,6 +1,7 @@
 import type {
   AppNotification,
   AppSettings,
+  AppSettingsUpdate,
   AutostartInfo,
   NotificationStatus,
   NotificationsResponse,
@@ -9,6 +10,7 @@ import type {
   BoardColumnInfo,
   JiraConnectionInfo,
   JiraConnectionInput,
+  JiraBoardSearchResult,
   JiraConnectionTestResult,
   JiraIssue,
   JiraIssueDetail,
@@ -82,7 +84,7 @@ export const api = {
     request<MyDayResponse>(refresh ? "/api/my-day?refresh=1" : "/api/my-day"),
 
   getSettings: () => request<SettingsResponse>("/api/settings"),
-  updateSettings: (payload: Partial<AppSettings>) =>
+  updateSettings: (payload: AppSettingsUpdate) =>
     request<SettingsResponse>("/api/settings", { method: "PUT", body: JSON.stringify(payload) }),
   updateJiraConnection: (payload: JiraConnectionInput) =>
     request<{ jira: JiraConnectionInfo }>("/api/settings/jira", {
@@ -94,6 +96,8 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload)
     }),
+  searchJiraBoards: (query: string) =>
+    request<{ boards: JiraBoardSearchResult[] }>(`/api/jira/boards?query=${encodeURIComponent(query)}`),
   getBoardColumns: () => request<{ columns: BoardColumnInfo[] }>("/api/jira/board-columns"),
 
   getNotifications: () => request<NotificationsResponse>("/api/notifications"),

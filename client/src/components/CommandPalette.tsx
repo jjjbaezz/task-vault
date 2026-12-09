@@ -28,6 +28,7 @@ interface CommandPaletteProps {
   onNewVault: () => void;
   onOpenMetrics: () => void;
   onOpenSettings: () => void;
+  onOpenBackups: () => void;
   onOpenMyDay: () => void;
   onToggleTheme: () => void;
 }
@@ -55,6 +56,7 @@ export function CommandPalette({
   onNewVault,
   onOpenMetrics,
   onOpenSettings,
+  onOpenBackups,
   onOpenMyDay,
   onToggleTheme
 }: CommandPaletteProps) {
@@ -126,6 +128,28 @@ export function CommandPalette({
         icon: "settings",
         onSelect: () => {
           onOpenSettings();
+          onClose();
+        }
+      },
+      {
+        id: "act-export",
+        group: "Acciones rápidas",
+        title: "Exportar respaldo",
+        subtitle: "Descarga tus datos en un archivo JSON",
+        icon: "action",
+        onSelect: () => {
+          window.location.href = "/api/export";
+          onClose();
+        }
+      },
+      {
+        id: "act-import",
+        group: "Acciones rápidas",
+        title: "Importar respaldo",
+        subtitle: "Configuración → Exportar e importar",
+        icon: "action",
+        onSelect: () => {
+          onOpenBackups();
           onClose();
         }
       },

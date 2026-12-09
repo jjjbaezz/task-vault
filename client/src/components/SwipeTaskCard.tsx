@@ -1,6 +1,7 @@
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Check, ChevronDown, StickyNote, Trash2 } from "lucide-react";
-import type { Task } from "../types";
+import type { Task, TaskStatus } from "../types";
 import {
   cn,
   formatShortDate,
@@ -14,23 +15,35 @@ interface SwipeTaskCardProps {
   task: Task;
   active: boolean;
   onSelect: () => void;
-  onToggleStatus: (task: Task) => void;
+  onChangeStatus: (task: Task, status: TaskStatus) => void;
   onDelete: (task: Task) => void;
 }
 
 const MAX_REVEAL = 96;
 
+const STATUS_ORDER: TaskStatus[] = ["todo", "doing", "blocked", "done"];
+
+const STATUS_DOT: Record<TaskStatus, string> = {
+  todo: "bg-slate-400",
+  doing: "bg-[var(--primary)]",
+  blocked: "bg-red-500",
+  done: "bg-emerald-500"
+};
+
 export function SwipeTaskCard({
   task,
   active,
   onSelect,
-  onToggleStatus,
+  onChangeStatus,
   onDelete
 }: SwipeTaskCardProps) {
   const [offset, setOffset] = useState(0);
   const [open, setOpen] = useState(false);
   const [notesOpen, setNotesOpen] = useState(false);
   const notesId = useId();
+  const [statusMenu, setStatusMenu] = useState<{ top: number; left: number } | null>(null);
+  const statusButtonRef = useRef<HTMLButtonElement>(null);
+  const statusMenuRef = useRef<HTMLDivElement>(null);
   const draggingRef = useRef(false);
   const skipClickRef = useRef(false);
   const startXRef = useRef(0);
@@ -75,6 +88,51 @@ export function SwipeTaskCard({
       : task.status === "blocked"
         ? "border-red-500/35 bg-red-500/12 text-red-600 dark:text-red-400"
         : "border-[var(--line)] bg-[var(--panel-soft)] text-[var(--text-secondary)] hover:border-[var(--primary)] hover:text-[var(--primary)]";
+
+  useEffect(() => {
+    if (!statusMenu) return;
+    const close = () => setStatusMenu(null);
+    const onPointer = (event: PointerEvent) => {
+      const target = event.target as Node;
+      if (statusMenuRef.current?.contains(target) || statusButtonRef.current?.contains(target)) return;
+      close();
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        close();
+        statusButtonRef.current?.focus();
+      }
+    };
+    window.addEventListener("pointerdown", onPointer);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("resize", close);
+    window.addEventListener("scroll", close, true);
+    statusMenuRef.current?.querySelector<HTMLButtonElement>("[aria-checked='true']")?.focus();
+    return () => {
+      window.removeEventListener("pointerdown", onPointer);
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("scroll", close, true);
+    };
+  }, [statusMenu]);
+
+  const toggleStatusMenu = () => {
+    if (statusMenu) {
+      setStatusMenu(null);
+      return;
+    }
+    const rect = statusButtonRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const menuHeight = 4 * 34 + 8;
+    const below = rect.bottom + 6;
+    const top = below + menuHeight > window.innerHeight ? Math.max(8, rect.top - menuHeight - 6) : below;
+    setStatusMenu({ top, left: Math.min(rect.left, window.innerWidth - 180) });
+  };
+
+  const pickStatus = (status: TaskStatus) => {
+    setStatusMenu(null);
+    if (status !== task.status) onChangeStatus(task, status);
+  };
 
   const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     // Los controles internos y el texto de las notas no inician el gesto de deslizar.
@@ -196,13 +254,16 @@ export function SwipeTaskCard({
         <div className="mt-2.5 flex items-center justify-between gap-2 text-xs">
           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
             <button
+              ref={statusButtonRef}
               type="button"
               data-status-toggle="true"
               onClick={(e) => {
                 e.stopPropagation();
-                onToggleStatus(task);
+                toggleStatusMenu();
               }}
-              title={isDone ? "Marcar como pendiente" : "Marcar como hecha"}
+              aria-haspopup="menu"
+              aria-expanded={Boolean(statusMenu)}
+              title="Cambiar estado"
               className={cn(
                 "inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10.5px] font-bold uppercase tracking-wide transition",
                 statusBadgeClass
@@ -210,7 +271,52 @@ export function SwipeTaskCard({
             >
               {isDone && <Check className="h-3 w-3" />}
               <span>{STATUS_LABELS[task.status] || task.status}</span>
+              <ChevronDown className={cn("h-3 w-3 opacity-70 transition-transform", statusMenu && "rotate-180")} />
             </button>
+            {statusMenu &&
+              createPortal(
+                <div
+                  ref={statusMenuRef}
+                  role="menu"
+                  data-no-swipe="true"
+                  aria-label="Cambiar estado"
+                  onClick={(e) => e.stopPropagation()}
+                  style={{ top: statusMenu.top, left: statusMenu.left }}
+                  className="fixed z-[80] w-44 rounded-xl border border-[var(--line-strong)] bg-[var(--panel)] p-1 shadow-xl"
+                >
+                  {STATUS_ORDER.map((status) => {
+                    const current = status === task.status;
+                    return (
+                      <button
+                        key={status}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={current}
+                        onClick={() => pickStatus(status)}
+                        onKeyDown={(e) => {
+                          if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+                          e.preventDefault();
+                          const items = Array.from(
+                            statusMenuRef.current?.querySelectorAll<HTMLButtonElement>("[role='menuitemradio']") || []
+                          );
+                          const index = items.indexOf(e.currentTarget);
+                          const next = items[(index + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length];
+                          next?.focus();
+                        }}
+                        className={cn(
+                          "flex h-[34px] w-full items-center gap-2 rounded-lg px-2.5 text-left text-[12.5px] font-medium text-[var(--text)] transition hover:bg-[var(--panel-soft)] focus:bg-[var(--panel-soft)] focus:outline-none",
+                          current && "font-semibold"
+                        )}
+                      >
+                        <span className={cn("h-2 w-2 shrink-0 rounded-full", STATUS_DOT[status])} aria-hidden="true" />
+                        <span className="flex-1">{STATUS_LABELS[status]}</span>
+                        {current && <Check className="h-3.5 w-3.5 text-[var(--primary)]" />}
+                      </button>
+                    );
+                  })}
+                </div>,
+                document.body
+              )}
 
             {task.jiraIssueKey && (
               <span className="rounded-md border border-[var(--primary-border)] bg-[var(--primary-soft)] px-1.5 py-0.5 font-mono text-[10.5px] font-bold text-[var(--primary)]">

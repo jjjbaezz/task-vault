@@ -26,6 +26,7 @@ import type {
   MyDayResponse,
   StandupItem,
   Task,
+  TaskStatus,
   ToastItem,
   VaultEntry
 } from "../types";
@@ -41,7 +42,7 @@ interface MyDayViewProps {
   selectedTaskId: string | null;
   onRefresh: () => void;
   onSelectTask: (task: Task) => void;
-  onToggleTask: (task: Task) => void;
+  onChangeTaskStatus: (task: Task, status: TaskStatus) => void;
   onDeleteTask: (task: Task) => void;
   onNewTask: () => void;
   onInspectIssue: (issue: JiraAnalyzedIssue) => void;
@@ -322,7 +323,7 @@ export function MyDayView({
   selectedTaskId,
   onRefresh,
   onSelectTask,
-  onToggleTask,
+  onChangeTaskStatus,
   onDeleteTask,
   onNewTask,
   onInspectIssue,
@@ -526,7 +527,7 @@ export function MyDayView({
             )}
             {jiraUnavailable && (
               <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-[var(--line-strong)] px-3.5 py-2.5 text-xs text-[var(--muted)]">
-                <span>Conecta Jira para ver aquí las historias devueltas, bloqueadas o estancadas.</span>
+                <span>Conecta Jira y elige tu tablero para ver aquí las historias devueltas, bloqueadas o estancadas.</span>
                 <button type="button" onClick={onOpenSettings} className={linkButton}>
                   <Settings className="h-3.5 w-3.5" />
                   Configurar
@@ -563,7 +564,7 @@ export function MyDayView({
                       task={task}
                       active={selectedTaskId === task.id}
                       onSelect={() => onSelectTask(task)}
-                      onToggleStatus={onToggleTask}
+                      onChangeStatus={onChangeTaskStatus}
                       onDelete={onDeleteTask}
                     />
                   ))}
@@ -586,7 +587,7 @@ export function MyDayView({
               {firstLoad ? (
                 <Skeleton rows={3} />
               ) : !myDay?.jiraConfigured ? (
-                <EmptyNote icon={<Zap className="h-4 w-4 text-amber-500" />} title="Jira sin conectar">
+                <EmptyNote icon={<Zap className="h-4 w-4 text-amber-500" />} title="Jira sin conectar o sin tablero">
                   <button type="button" onClick={onOpenSettings} className={linkButton}>
                     Ir a Configuración
                   </button>

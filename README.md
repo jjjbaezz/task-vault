@@ -1,6 +1,6 @@
 # Task Vault Local
 
-App web local construida con **React + TypeScript + Tailwind CSS + Lucide + Recharts** sobre un servidor local Node.js sin servicios externos. Permite gestionar tareas operativas, bóveda diaria (enlaces, accesos, pasos, comandos con placeholders y notas), historias de Jira por sprint y un **dashboard interactivo de métricas y desempeño**.
+App web local construida con **React + TypeScript + Tailwind CSS + Lucide + Recharts** sobre un servidor local Node.js sin servicios externos. Permite gestionar tareas operativas, bóveda diaria (enlaces, pasos, comandos con placeholders y notas), historias de Jira por sprint y un **dashboard interactivo de métricas y desempeño**.
 
 ## Requisitos
 
@@ -18,7 +18,21 @@ La app queda en `http://127.0.0.1:4545` y se abre sola en el navegador (`NO_OPEN
 
 Atajos de doble clic:
 - **Windows:** `start.cmd` (instala dependencias y compila si hace falta).
-- **macOS:** `start.command`.
+- **macOS:** `start.command` (también instala dependencias y compila si hace falta).
+
+### Primera vez en Mac
+
+1. Instala Node.js LTS desde https://nodejs.org (o `brew install node`). En equipos administrados por la
+   empresa puede requerir solicitarlo a TI.
+2. Doble clic en `start.command`. Si macOS lo bloquea por ser "de un desarrollador no identificado"
+   (pasa con archivos descargados o recibidos en .zip): **Configuración del Sistema → Privacidad y
+   seguridad → "Abrir igualmente"**, y vuelve a hacer doble clic. Alternativa desde Terminal:
+   ```bash
+   cd /ruta/a/la/carpeta
+   xattr -dr com.apple.quarantine .   # quita el bloqueo de archivo descargado
+   chmod +x start.command             # por si el .zip perdió el permiso de ejecución
+   ./start.command
+   ```
 
 > Si copias el proyecto entre Mac y Windows, borra `client/node_modules` y vuelve a ejecutar
 > `npm --prefix client ci`: los ejecutables de `node_modules/.bin` son distintos en cada sistema.
@@ -93,10 +107,14 @@ respaldos ni exportaciones); los recordatorios sí van en `data.json`.
 
 La pantalla **Configuración** (barra lateral, icono de engranaje o `Ctrl+K` → "Abrir configuración") permite:
 
-- **Conexión con Jira:** URL, correo, tablero y token, con botón para probar la conexión. Se guarda en
+- **Conexión con Jira:** URL, correo y token, con botón para probar la conexión. Se guarda en
   `.env.local`; el token nunca se envía al navegador ni entra en respaldos o exportaciones.
-- **Columnas del tablero:** asignar cada columna a una etapa (Por hacer, En desarrollo, Bloqueado,
-  QA / revisión, Hecho). Las métricas usan esto para tiempos por etapa, cycle time y devoluciones.
+- **Tableros:** buscar tableros por nombre, clave de proyecto o ID y guardar varios (hasta 20). Uno está
+  activo a la vez (Sprint, Métricas y Mi día usan ese); se cambia aquí o con el selector de la barra lateral.
+  Los kanban no se pueden elegir porque no tienen sprints.
+- **Columnas del tablero:** asignar cada columna del tablero activo a una etapa (Por hacer, En desarrollo,
+  Bloqueado, QA / revisión, Hecho); cada tablero guarda las suyas. Las métricas usan esto para tiempos por
+  etapa, cycle time y devoluciones.
 - **Métricas:** cuántos sprints cerrados analizar y minutos de caché.
 - **General:** vista que se abre al iniciar (por defecto, Mi día).
 - **Mi día:** días sin moverse para marcar una historia como estancada.
@@ -105,7 +123,7 @@ La pantalla **Configuración** (barra lateral, icono de engranaje o `Ctrl+K` →
 - **Recordatorios:** crear, editar, pausar y eliminar recordatorios propios.
 - **Respaldos:** cuántos conservar y cada cuántos cambios crear uno.
 
-Todo excepto la conexión con Jira se guarda en `data.json` (clave `settings`).
+Todo excepto la conexión con Jira se guarda en `data.json` (clave `settings`; los tableros en `settings.jira`).
 
 ## Conexión con Jira (opcional)
 
@@ -115,16 +133,19 @@ Para habilitar **Sprint (Jira)** y **Métricas**, configúrala desde la pantalla
 JIRA_BASE_URL="https://tu-dominio.atlassian.net" \
 JIRA_EMAIL="tu-email@empresa.com" \
 JIRA_API_TOKEN="tu-api-token" \
-JIRA_BOARD_ID="123" \
 node server.js
 ```
+
+El tablero se elige después en Configuración → Tableros. `JIRA_BOARD_ID` solo se lee para migrar
+instalaciones anteriores (pasa a ser el primer tablero guardado) y se elimina al guardar la conexión.
 
 Endpoints expuestos:
 - `GET /api/jira/sprints` (sprints del tablero para filtrar por nombre)
 - `GET /api/jira/sprint[?sprintId=ID]` (sprint activo o específico + historias + Story Points)
 - `GET /api/jira/issue/:key` (detalle completo de historia)
 - `GET /api/jira/metrics[?refresh=1]` (métricas de sprint activo + velocidad histórica personal y de equipo)
-- `GET /api/jira/board-columns` (columnas del tablero con su etapa asignada y la automática)
+- `GET /api/jira/boards?query=` (buscar tableros accesibles por nombre, clave de proyecto o ID)
+- `GET /api/jira/board-columns` (columnas del tablero activo con su etapa asignada y la automática)
 - `GET /api/my-day[?refresh=1]` (alertas, avance del sprint y standup; funciona sin Jira con solo tareas locales)
 - `GET|PUT /api/settings` · `PUT /api/settings/jira` · `POST /api/settings/jira/test`
 
