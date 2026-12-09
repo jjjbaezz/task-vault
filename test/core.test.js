@@ -5,7 +5,7 @@ const os = require("node:os");
 const path = require("node:path");
 
 const { applyPlaceholders, extractPlaceholders, sortTasks } = require("../lib/core");
-const { normalizeTask, writeDataAtomic } = require("../lib/store");
+const { createBackup, normalizeTask, normalizeVaultEntry, writeDataAtomic } = require("../lib/store");
 const {
   analyzeIssueChangelog,
   buildBoardColumnMap,
@@ -214,4 +214,34 @@ test("quality metrics count returned Stories only and exclude Bugs", () => {
   assert.equal(payload.active.me.returnedIssuesCount, 1);
   assert.equal(payload.active.me.totalReturnEvents, 1);
   assert.equal(payload.active.me.firstTimeRightRate, 50);
+});
+
+test("createBackup never overwrites a backup made in the same second", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "tv-backup-"));
+  const dataPath = path.join(dir, "data.json");
+  const backupsDir = path.join(dir, "backups");
+  await fs.mkdir(backupsDir);
+  await fs.writeFile(dataPath, "original");
+  const first = await createBackup(dataPath, backupsDir, 30);
+  await fs.writeFile(dataPath, "segundo");
+  const second = await createBackup(dataPath, backupsDir, 30);
+  assert.notEqual(first, second);
+  assert.equal(await fs.readFile(first, "utf8"), "original");
+  assert.equal(await fs.readFile(second, "utf8"), "segundo");
+  // Con keep = 1 se conserva el más reciente.
+  await fs.writeFile(dataPath, "tercero");
+  const third = await createBackup(dataPath, backupsDir, 1);
+  assert.deepEqual(await fs.readdir(backupsDir), [path.basename(third)]);
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+test("normalizers keep original dates when the record is its own existing copy (import)", () => {
+  const stamp = "2026-01-15T10:00:00.000Z";
+  const task = { id: "t1", title: "x", status: "done", createdAt: stamp, completedAt: stamp };
+  const normalized = normalizeTask(task, task);
+  assert.equal(normalized.id, "t1");
+  assert.equal(normalized.createdAt, stamp);
+  assert.equal(normalized.completedAt, stamp);
+  const entry = { id: "v1", title: "y", type: "link", createdAt: stamp };
+  assert.equal(normalizeVaultEntry(entry, entry).createdAt, stamp);
 });

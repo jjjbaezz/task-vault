@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Archive,
   BarChart3,
@@ -9,6 +9,7 @@ import {
   PlugZap,
   RefreshCw,
   Save,
+  Sunrise,
   XCircle
 } from "lucide-react";
 import type {
@@ -22,6 +23,16 @@ import type {
 } from "../types";
 import { api } from "../lib/api";
 import { cn } from "../lib/utils";
+import { NotificationSettingsSection, RemindersSection } from "./NotificationSettings";
+import {
+  hintClass,
+  inputClass,
+  labelClass,
+  NumberField,
+  primaryButton,
+  secondaryButton,
+  Section
+} from "./settings-ui";
 
 interface SettingsPanelProps {
   onNotify: (message: string, variant?: ToastItem["variant"]) => void;
@@ -41,6 +52,7 @@ const STAGE_LABELS: Record<JiraStage, string> = {
 const STAGE_ORDER: JiraStage[] = ["todo", "dev", "blocked", "qa", "done"];
 
 const DEFAULT_VIEW_OPTIONS: Array<{ value: ViewKey; label: string }> = [
+  { value: "home:my-day", label: "Mi día" },
   { value: "tasks:operational-today", label: "Operativas · Hoy" },
   { value: "tasks:operational-overdue", label: "Operativas · Atrasadas" },
   { value: "tasks:operational-priority", label: "Operativas · Por prioridad" },
@@ -51,85 +63,6 @@ const DEFAULT_VIEW_OPTIONS: Array<{ value: ViewKey; label: string }> = [
   { value: "vault:all", label: "Bóveda · Todas" },
   { value: "vault:favorites", label: "Bóveda · Favoritos" }
 ];
-
-const inputClass =
-  "w-full rounded-lg border border-[var(--line)] bg-[var(--panel-soft)] px-3 py-2 text-[13px] text-[var(--text)] placeholder:text-[var(--muted)] transition focus:border-[var(--primary)] focus:bg-[var(--panel)] focus:outline-none focus:ring-2 focus:ring-[var(--primary)]/25";
-const labelClass = "text-[11px] font-bold uppercase tracking-wider text-[var(--muted)]";
-const hintClass = "text-[11.5px] leading-relaxed text-[var(--muted)]";
-const primaryButton =
-  "inline-flex h-8 items-center gap-1.5 rounded-lg bg-gradient-to-b from-[var(--primary)] to-[var(--primary-strong)] px-3 text-xs font-semibold text-white shadow-sm transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50";
-const secondaryButton =
-  "inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--line-strong)] bg-[var(--panel-soft)] px-3 text-xs font-medium text-[var(--text)] transition hover:bg-[var(--card-hover)] disabled:cursor-not-allowed disabled:opacity-50";
-
-function Section({
-  icon,
-  title,
-  description,
-  children,
-  actions
-}: {
-  icon: ReactNode;
-  title: string;
-  description: string;
-  children: ReactNode;
-  actions?: ReactNode;
-}) {
-  return (
-    <section className="rounded-2xl border border-[var(--line)] bg-[var(--panel)] shadow-sm">
-      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--line)] px-5 py-4">
-        <div className="flex min-w-0 items-start gap-3">
-          <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--primary-border)] bg-[var(--primary-soft)] text-[var(--primary)]">
-            {icon}
-          </div>
-          <div className="min-w-0">
-            <h2 className="text-[14px] font-bold tracking-tight text-[var(--text)]">{title}</h2>
-            <p className={cn(hintClass, "mt-0.5 max-w-2xl")}>{description}</p>
-          </div>
-        </div>
-        {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
-      </div>
-      <div className="px-5 py-4">{children}</div>
-    </section>
-  );
-}
-
-function NumberField({
-  id,
-  label,
-  hint,
-  value,
-  min,
-  max,
-  onChange
-}: {
-  id: string;
-  label: string;
-  hint: string;
-  value: number;
-  min: number;
-  max: number;
-  onChange: (value: number) => void;
-}) {
-  return (
-    <div className="grid gap-1.5">
-      <label htmlFor={id} className={labelClass}>
-        {label}
-      </label>
-      <input
-        id={id}
-        type="number"
-        min={min}
-        max={max}
-        value={Number.isFinite(value) ? value : ""}
-        onChange={(e) => onChange(e.target.valueAsNumber)}
-        className={cn(inputClass, "max-w-[140px]")}
-      />
-      <span className={hintClass}>
-        {hint} ({min}–{max})
-      </span>
-    </div>
-  );
-}
 
 export function SettingsPanel({ onNotify, onSettingsSaved, onJiraConnectionSaved }: SettingsPanelProps) {
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -550,6 +483,31 @@ export function SettingsPanel({ onNotify, onSettingsSaved, onJiraConnectionSaved
               </select>
             </div>
           </Section>
+
+          {/* Mi día */}
+          <Section
+            icon={<Sunrise className="h-4 w-4" />}
+            title="Mi día"
+            description="Cuándo una historia aparece en «Necesita tu atención» por llevar demasiado tiempo sin moverse."
+          >
+            <NumberField
+              id="myday-stale"
+              label="Días sin moverse"
+              hint="En desarrollo o QA"
+              value={draft.myDay.staleDays}
+              min={1}
+              max={30}
+              onChange={(value) => update("myDay", { staleDays: value })}
+            />
+          </Section>
+
+          <NotificationSettingsSection
+            value={draft.notifications}
+            onChange={(notifications) => setDraft((prev) => (prev ? { ...prev, notifications } : prev))}
+            onNotify={onNotify}
+          />
+
+          <RemindersSection onNotify={onNotify} />
 
           {/* Backups */}
           <Section

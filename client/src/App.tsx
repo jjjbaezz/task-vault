@@ -14,18 +14,21 @@ import {
   ShieldCheck,
   Star,
   Sun,
+  Sunrise,
   Upload,
   User,
   X,
   Zap
 } from "lucide-react";
 import type {
+  AppNotification,
   AppSettings,
   JiraIssue,
   JiraIssueDetail,
   JiraMetricsPayload,
   JiraSprint,
   JiraUser,
+  MyDayResponse,
   Selection,
   Task,
   ToastItem,
@@ -51,6 +54,9 @@ import { DetailPanel } from "./components/DetailPanel";
 import { MetricsDashboard } from "./components/MetricsDashboard";
 import { OverlayDropdown, type DropdownOption } from "./components/OverlayDropdown";
 import { SettingsPanel } from "./components/SettingsPanel";
+import { MyDayView } from "./components/MyDayView";
+import { NotificationBell } from "./components/NotificationBell";
+import { useNotifications } from "./lib/useNotifications";
 import { SwipeTaskCard } from "./components/SwipeTaskCard";
 
 const TASK_TITLES: Record<string, string> = {
@@ -148,6 +154,14 @@ export default function App() {
   const [metricsLoading, setMetricsLoading] = useState(false);
   const [metricsError, setMetricsError] = useState<string | null>(null);
 
+  // Mi día state
+  const [myDay, setMyDay] = useState<MyDayResponse | null>(null);
+  const [myDayLoading, setMyDayLoading] = useState(false);
+  const [myDayError, setMyDayError] = useState<string | null>(null);
+  const myDayRequestRef = useRef(0);
+  // Los atajos de teclado se registran antes que handleViewChange; este ref apunta a la versión vigente
+  const handleViewChangeRef = useRef<(next: ViewKey) => void>(() => {});
+
   // Editor resizer width
   const [editorWidth, setEditorWidth] = useState<number>(() => {
     const persisted = Number(localStorage.getItem("task-vault-editor-width"));
@@ -159,13 +173,16 @@ export default function App() {
   const importInputRef = useRef<HTMLInputElement>(null);
   const layoutRef = useRef<HTMLDivElement>(null);
 
-  const notify = useCallback((message: string, variant: ToastItem["variant"] = "info") => {
-    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    setToasts((prev) => [...prev, { id, message, variant }]);
-    window.setTimeout(() => {
-      setToasts((prev) => prev.filter((item) => item.id !== id));
-    }, 2800);
-  }, []);
+  const notify = useCallback(
+    (message: string, variant: ToastItem["variant"] = "info", durationMs = 2800) => {
+      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      setToasts((prev) => [...prev, { id, message, variant }]);
+      window.setTimeout(() => {
+        setToasts((prev) => prev.filter((item) => item.id !== id));
+      }, durationMs);
+    },
+    []
+  );
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -241,6 +258,30 @@ export default function App() {
         if (refresh) notify(msg, "error");
       } finally {
         setMetricsLoading(false);
+      }
+    },
+    [notify]
+  );
+
+  const loadMyDay = useCallback(
+    async (refresh = false) => {
+      // Ignorar respuestas de peticiones anteriores si llega una más nueva
+      const requestId = ++myDayRequestRef.current;
+      setMyDayLoading(true);
+      try {
+        const payload = await api.getMyDay(refresh);
+        if (requestId !== myDayRequestRef.current) return;
+        setMyDay(payload);
+        setMyDayError(null);
+        if (payload.user) setJiraUser(payload.user);
+        if (refresh) notify("Mi día actualizado", "success");
+      } catch (err) {
+        if (requestId !== myDayRequestRef.current) return;
+        const msg = err instanceof Error ? err.message : "Error cargando Mi día";
+        setMyDayError(msg);
+        if (refresh) notify(msg, "error");
+      } finally {
+        if (requestId === myDayRequestRef.current) setMyDayLoading(false);
       }
     },
     [notify]
@@ -329,6 +370,10 @@ export default function App() {
         event.preventDefault();
         startNewVault();
       }
+      if (!hasModifier && !typing && event.key.toLowerCase() === "h") {
+        event.preventDefault();
+        handleViewChangeRef.current("home:my-day");
+      }
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
@@ -360,6 +405,68 @@ export default function App() {
     [jiraLoaded, jiraSprints.length, loadJiraMetrics, loadJiraSprint, loadJiraSprintsList, metrics]
   );
 
+  useEffect(() => {
+    handleViewChangeRef.current = handleViewChange;
+  }, [handleViewChange]);
+
+  // ---------- Notificaciones ----------
+
+  /** Lleva a lo que señala la notificación: la historia de Jira o la tarea (los recordatorios no tienen destino). */
+  const openNotification = useCallback(
+    (notification: AppNotification) => {
+      const target = notification.target;
+      if (!target) return;
+
+      if (target.kind === "jira") {
+        const known =
+          jiraIssues.some((issue) => issue.key === target.key) ||
+          Boolean(myDay?.jira?.openIssues.some((issue) => issue.key === target.key)) ||
+          Boolean(metrics?.history.some((entry) => entry.issues?.some((issue) => issue.key === target.key)));
+        if (known) {
+          if (view === "settings:general") handleViewChange("home:my-day");
+          setSelection({ kind: "jira", id: target.key });
+        } else if (target.url) {
+          window.open(target.url, "_blank", "noopener,noreferrer");
+        }
+        return;
+      }
+
+      if (target.kind === "task") {
+        if (!tasks.some((task) => task.id === target.id)) {
+          notify("Esa tarea ya no existe", "info");
+          return;
+        }
+        if (!(view.startsWith("tasks:") || view === "home:my-day")) {
+          handleViewChange("tasks:operational-all");
+        }
+        setSelection({ kind: "task", id: target.id });
+      }
+    },
+    [handleViewChange, jiraIssues, metrics, myDay, notify, tasks, view]
+  );
+
+  const showInAppNotification = useCallback(
+    (notification: AppNotification) => {
+      const variant = notification.type === "jira-returned" || notification.type === "task-overdue" ? "error" : "info";
+      notify(notification.title, variant, 6000);
+    },
+    [notify]
+  );
+
+  const notifications = useNotifications({ onInAppAlert: showInAppNotification, onOpen: openNotification });
+
+  useEffect(() => {
+    document.title = notifications.unread ? `(${notifications.unread}) Task Vault Local` : "Task Vault Local";
+  }, [notifications.unread]);
+
+  const openNotificationSettings = useCallback(() => {
+    handleViewChange("settings:general");
+    // Espera a que se monte Configuración para llevar la vista a la sección de avisos
+    window.setTimeout(() => {
+      document.getElementById("settings-notifications")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 350);
+  }, [handleViewChange]);
+
   // Abrir la vista inicial elegida en Configuración (solo al cargar la app)
   useEffect(() => {
     if (initialViewApplied.current || !settings) return;
@@ -371,12 +478,14 @@ export default function App() {
 
   const handleSettingsSaved = useCallback((next: AppSettings) => {
     setSettings(next);
-    // Las métricas dependen de las columnas y del número de sprints: forzar recarga
+    // Las métricas y Mi día dependen de las columnas, los sprints y los umbrales: forzar recarga
     setMetrics(null);
+    setMyDay(null);
   }, []);
 
   const handleJiraConnectionSaved = useCallback(() => {
     setMetrics(null);
+    setMyDay(null);
     setJiraLoaded(false);
     setJiraSprint(null);
     setJiraSprints([]);
@@ -386,6 +495,11 @@ export default function App() {
     setJiraUser(null);
     setJiraError(null);
   }, []);
+
+  // Mi día: cargar al entrar y refrescar al cambiar tareas (Jira queda en caché del servidor)
+  useEffect(() => {
+    if (view === "home:my-day") loadMyDay(false);
+  }, [view, tasks, loadMyDay]);
 
   // Operational tasks helpers
   const operationalTasks = useMemo(
@@ -450,9 +564,10 @@ export default function App() {
       "vault:runbook": getVaultByMode("runbook").length,
       "vault:command": getVaultByMode("command").length,
       "vault:note": getVaultByMode("note").length,
-      "settings:general": ""
+      "settings:general": "",
+      "home:my-day": (myDay?.jira?.attention.length || 0) + getTasksByMode("operational-overdue").length
     }),
-    [getTasksByMode, getVaultByMode, jiraIssues.length, jiraLoaded, metrics?.history.length]
+    [getTasksByMode, getVaultByMode, jiraIssues.length, jiraLoaded, metrics?.history.length, myDay?.jira?.attention.length]
   );
 
   const filteredJiraIssues = useMemo(() => {
@@ -715,6 +830,7 @@ export default function App() {
   const selectedJiraIssue =
     selection?.kind === "jira"
       ? jiraIssues.find((i) => i.key === selection.id) ||
+        myDay?.jira?.openIssues.find((i) => i.key === selection.id) ||
         metrics?.history
           .flatMap((h) => h.issues || [])
           .find((i) => i.key === selection.id) ||
@@ -729,9 +845,16 @@ export default function App() {
         ? "jira"
         : "empty";
 
+  const closeDetail = () => {
+    setSelection(null);
+    setDraftTask(null);
+    setDraftVault(null);
+  };
+
   const [scope, mode] = view.split(":");
   const isMetricsView = view === "jira:metrics" && !search.trim();
   const isSettingsView = view === "settings:general" && !search.trim();
+  const isMyDayView = view === "home:my-day" && !search.trim();
 
   const currentTasks = scope === "tasks" ? getTasksByMode(mode) : [];
   const currentVault = scope === "vault" ? getVaultByMode(mode) : [];
@@ -1015,6 +1138,31 @@ export default function App() {
             className="hidden"
           />
 
+          <NotificationBell
+            items={notifications.items}
+            unread={notifications.unread}
+            permission={notifications.permission}
+            onRequestPermission={() => {
+              notifications.requestPermission().then((result) => {
+                if (result === "granted") notify("Avisos del navegador activados", "success");
+              });
+            }}
+            onOpen={notifications.open}
+            onMarkAllRead={() => {
+              notifications.markAllRead().catch(() => notify("No se pudo marcar como leído", "error"));
+            }}
+            onClear={() => {
+              notifications.clear().catch(() => notify("No se pudieron borrar", "error"));
+            }}
+            onSnooze={(item, minutes) => {
+              notifications
+                .snooze(item.id, minutes)
+                .then(() => notify("Te lo recordaré más tarde", "success"))
+                .catch(() => notify("No se pudo posponer", "error"));
+            }}
+            onManage={openNotificationSettings}
+          />
+
           <button
             type="button"
             onClick={() => handleViewChange("settings:general")}
@@ -1047,6 +1195,32 @@ export default function App() {
           <div className="px-2.5 pb-2.5 text-[10.5px] font-bold uppercase tracking-widest text-[var(--muted)]">
             Espacio de trabajo
           </div>
+
+          {/* Mi día */}
+          <button
+            type="button"
+            onClick={() => handleViewChange("home:my-day")}
+            className={cn(
+              "mb-2 flex w-full items-center gap-2 rounded-lg border px-2.5 py-2 text-left text-[13px] font-semibold transition",
+              isMyDayView
+                ? "border-[var(--primary-border)] bg-[var(--primary-soft)] text-[var(--primary)]"
+                : "border-transparent text-[var(--text-secondary)] hover:bg-[var(--panel-soft)] hover:text-[var(--text)]"
+            )}
+          >
+            <Sunrise className="h-4 w-4 text-orange-500" />
+            <span>Mi día</span>
+            {Number(navCounts["home:my-day"]) > 0 && (
+              <span
+                className={cn(
+                  "ml-auto min-w-[22px] rounded-full px-1.5 py-0.5 text-center text-[10.5px] font-bold",
+                  isMyDayView ? "bg-[var(--primary)] text-white" : "bg-red-500/15 text-red-500"
+                )}
+                title="Elementos que necesitan tu atención"
+              >
+                {navCounts["home:my-day"]}
+              </span>
+            )}
+          </button>
 
           {/* Group: Operativas */}
           <div className="mb-1.5">
@@ -1244,6 +1418,12 @@ export default function App() {
               </kbd>
             </div>
             <div className="flex items-center justify-between">
+              <span>Mi día</span>
+              <kbd className="rounded border border-[var(--line)] bg-[var(--panel-soft)] px-1.5 py-0.5 font-semibold text-[var(--text-secondary)]">
+                H
+              </kbd>
+            </div>
+            <div className="flex items-center justify-between">
               <span>Nueva tarea</span>
               <kbd className="rounded border border-[var(--line)] bg-[var(--panel-soft)] px-1.5 py-0.5 font-semibold text-[var(--text-secondary)]">
                 N
@@ -1265,35 +1445,70 @@ export default function App() {
             onSettingsSaved={handleSettingsSaved}
             onJiraConnectionSaved={handleJiraConnectionSaved}
           />
-        ) : isMetricsView ? (
+        ) : isMetricsView || isMyDayView ? (
           <>
-            <MetricsDashboard
-              metrics={metrics}
-              loading={metricsLoading}
-              error={metricsError}
-              onRefresh={() => loadJiraMetrics(true)}
-              onInspectIssue={(issue) => {
-                setDraftTask(null);
-                setDraftVault(null);
-                setSelection({ kind: "jira", id: issue.key });
-              }}
-            />
-            {selectedJiraIssue && (
+            {isMyDayView ? (
+              <MyDayView
+                myDay={myDay}
+                loading={myDayLoading}
+                error={myDayError}
+                tasks={operationalTasks}
+                vault={vault}
+                selectedTaskId={selection?.kind === "task" ? selection.id : null}
+                onRefresh={() => loadMyDay(true)}
+                onSelectTask={(task) => {
+                  setDraftTask(null);
+                  setDraftVault(null);
+                  setSelection({ kind: "task", id: task.id });
+                }}
+                onToggleTask={handleToggleTaskStatus}
+                onDeleteTask={handleDeleteTask}
+                onNewTask={startNewTask}
+                onInspectIssue={(issue) => {
+                  setDraftTask(null);
+                  setDraftVault(null);
+                  setSelection({ kind: "jira", id: issue.key });
+                }}
+                onOpenVault={(entry) => {
+                  setDraftTask(null);
+                  setDraftVault(null);
+                  setSelection({ kind: "vault", id: entry.id });
+                  handleMarkVaultUsed(entry);
+                }}
+                onUseVault={handleMarkVaultUsed}
+                onShowAllToday={() => handleViewChange("tasks:operational-today")}
+                onOpenSettings={() => handleViewChange("settings:general")}
+                onNotify={notify}
+              />
+            ) : (
+              <MetricsDashboard
+                metrics={metrics}
+                loading={metricsLoading}
+                error={metricsError}
+                onRefresh={() => loadJiraMetrics(true)}
+                onInspectIssue={(issue) => {
+                  setDraftTask(null);
+                  setDraftVault(null);
+                  setSelection({ kind: "jira", id: issue.key });
+                }}
+              />
+            )}
+            {detailMode !== "empty" && (
               <div
                 className="fixed inset-0 z-40 flex justify-end bg-black/40 backdrop-blur-[1px]"
                 onMouseDown={(e) => {
-                  if (e.target === e.currentTarget) setSelection(null);
+                  if (e.target === e.currentTarget) closeDetail();
                 }}
               >
                 <aside className="animate-pop-in h-full w-[min(480px,92vw)] border-l border-[var(--line-strong)] bg-[var(--panel)] shadow-2xl">
                   <DetailPanel
-                    mode="jira"
-                    task={null}
-                    vault={null}
+                    mode={detailMode}
+                    task={selectedTask}
+                    vault={selectedVault}
                     jiraIssue={selectedJiraIssue}
-                    jiraDetail={jiraDetails[selectedJiraIssue.key] || null}
+                    jiraDetail={selectedJiraIssue ? jiraDetails[selectedJiraIssue.key] || null : null}
                     jiraDetailLoading={jiraDetailLoading}
-                    onClose={() => setSelection(null)}
+                    onClose={closeDetail}
                     onSaveTask={handleSaveTask}
                     onDeleteTask={handleDeleteTask}
                     onSaveVault={handleSaveVault}
@@ -1700,6 +1915,7 @@ export default function App() {
         onNewVault={startNewVault}
         onOpenMetrics={() => handleViewChange("jira:metrics")}
         onOpenSettings={() => handleViewChange("settings:general")}
+        onOpenMyDay={() => handleViewChange("home:my-day")}
         onToggleTheme={toggleTheme}
       />
 

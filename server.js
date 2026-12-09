@@ -15,6 +15,7 @@ const {
   analyzeIssueChangelog,
   buildBoardColumnMap,
   buildSprintMetricsPayload,
+  matchesUser,
   setColumnStageOverrides
 } = require("./lib/jira-metrics");
 const {
@@ -23,6 +24,22 @@ const {
   normalizeSettings,
   writeEnvFile
 } = require("./lib/settings");
+const { buildJiraDay, buildStandup } = require("./lib/my-day");
+const {
+  NotificationCenter,
+  dueReminders,
+  isQuietTime,
+  jiraEvents,
+  nextOccurrence,
+  normalizeReminder,
+  taskDueAlerts
+} = require("./lib/notifications");
+const {
+  getAutostart,
+  nativeNotificationsSupported,
+  sendNativeNotification,
+  setAutostart
+} = require("./lib/system");
 
 const ENV_PATH = process.env.ENV_FILE || path.join(__dirname, ".env.local");
 
@@ -69,11 +86,15 @@ const jiraConfig = {
 let store;
 let data;
 let writesSinceBackup = 0;
-let jiraStoryPointsFieldId = null;
-let jiraStoryPointsFieldResolved = false;
+let jiraStoryPointsFieldPromise = null;
 let jiraMyselfCache = null;
 let jiraBoardColumnMapCache = null;
 let jiraMetricsCache = { expiresAt: 0, payload: null };
+let myDayCache = { expiresAt: 0, payload: null };
+let notificationCenter;
+const sseClients = new Set();
+let jiraNextPollAt = 0;
+let jiraPolling = false;
 
 const MIME_TYPES = {
   ".css": "text/css; charset=utf-8",
@@ -148,11 +169,198 @@ function applySettings(settings) {
 function resetJiraCaches({ connection = false } = {}) {
   jiraBoardColumnMapCache = null;
   jiraMetricsCache = { expiresAt: 0, payload: null };
+  myDayCache = { expiresAt: 0, payload: null };
   if (connection) {
-    jiraStoryPointsFieldId = null;
-    jiraStoryPointsFieldResolved = false;
+    jiraStoryPointsFieldPromise = null;
     jiraMyselfCache = null;
+    // Otra cuenta o tablero: el vigilante de Jira vuelve a empezar sin avisar de lo anterior.
+    if (notificationCenter) {
+      notificationCenter.state.jira = { lastCheckedAt: null, lastError: null };
+      notificationCenter.save().catch(() => {});
+    }
+    jiraNextPollAt = 0;
   }
+}
+
+// ---------- Notificaciones ----------
+
+function appUrl() {
+  return `http://${HOST}:${PORT}/`;
+}
+
+function sseSend(event, payload) {
+  const chunk = `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
+  for (const client of sseClients) {
+    client.write(chunk);
+  }
+}
+
+function notificationsSnapshot() {
+  return { items: notificationCenter.list(), unread: notificationCenter.unreadCount() };
+}
+
+/**
+ * Entrega un lote de notificaciones nuevas: siempre a la campanita (SSE) y, si no son silenciosas,
+ * como aviso. Con la app abierta avisa el navegador; sin ninguna pestaña, el sistema operativo.
+ * Más de 3 a la vez se agrupan en un solo aviso para no saturar.
+ */
+async function deliverNotifications(items) {
+  const fresh = items.filter(Boolean);
+  if (!fresh.length) return;
+  await notificationCenter.save();
+
+  const alerting = fresh.filter((item) => !item.silent);
+  const grouped = alerting.length > 3;
+  for (const item of fresh) {
+    sseSend("notification", { notification: item, alert: !item.silent && !grouped });
+  }
+  if (grouped) {
+    sseSend("summary", { count: alerting.length });
+  }
+  sseSend("unread", { unread: notificationCenter.unreadCount() });
+
+  if (!alerting.length || sseClients.size > 0 || !data.settings.notifications.native) return;
+  const single = grouped ? null : alerting;
+  const batch = single || [
+    { title: `Tienes ${alerting.length} avisos nuevos`, body: "Ábrelos en la campanita de Task Vault.", id: null }
+  ];
+  for (const item of batch) {
+    const result = await sendNativeNotification({
+      title: item.title,
+      body: item.body,
+      url: item.id ? `${appUrl()}?notification=${encodeURIComponent(item.id)}` : appUrl()
+    });
+    if (!result.ok) {
+      console.warn(`No se pudo mostrar la notificación del sistema: ${result.error}`);
+    }
+  }
+}
+
+async function searchMyRecentIssues(windowMinutes) {
+  const jql = `assignee = currentUser() AND updated >= -${windowMinutes}m ORDER BY updated DESC`;
+  const fields = "summary,status,assignee,issuetype,created,updated";
+  const payload = await jiraRequest(
+    `/rest/api/3/search/jql?jql=${encodeURIComponent(jql)}&maxResults=50&fields=${fields}&expand=changelog`
+  );
+  return payload.issues || [];
+}
+
+/** Revisa Jira desde la última vez y crea avisos de historias devueltas y comentarios. */
+async function pollJira(now = new Date()) {
+  const config = data.settings.notifications.jira;
+  const state = notificationCenter.state.jira;
+  // Primera vez: solo se fija el punto de partida, sin avisar de lo que ya pasó.
+  if (!state.lastCheckedAt) {
+    state.lastCheckedAt = now.toISOString();
+    state.lastError = null;
+    await notificationCenter.save();
+    return [];
+  }
+
+  const sinceMs = Date.parse(state.lastCheckedAt) - 60 * 1000; // margen por diferencias de reloj
+  const windowMinutes = Math.min(7 * 24 * 60, Math.ceil((now.getTime() - sinceMs) / 60000) + 1);
+  const [user, boardColumnMap] = await Promise.all([resolveJiraMyself(), resolveBoardColumnMap()]);
+  if (!user) throw new Error("No se pudo identificar tu usuario de Jira");
+
+  const rawIssues = await searchMyRecentIssues(windowMinutes);
+  const issues = rawIssues.map((raw) => analyzeIssueChangelog(mapJiraIssue(raw), { boardColumnMap }));
+
+  const commentsByKey = new Map();
+  if (config.comments) {
+    await Promise.all(
+      issues.slice(0, 20).map(async (issue) => {
+        const payload = await jiraRequest(
+          `/rest/api/3/issue/${encodeURIComponent(issue.key)}/comment?orderBy=-created&maxResults=20`
+        );
+        commentsByKey.set(issue.key, payload.comments || []);
+      })
+    );
+  }
+
+  const events = jiraEvents({ issues, commentsByKey, user, sinceMs, config });
+  state.lastCheckedAt = now.toISOString();
+  state.lastError = null;
+  const silent = isQuietTime(now, data.settings.notifications.quietHours);
+  return events.map((event) => notificationCenter.add(event, { silent, now }));
+}
+
+async function schedulerTick() {
+  const now = new Date();
+  const settings = data.settings.notifications;
+  const created = [...notificationCenter.releaseSnoozes(now)];
+  let dataChanged = false;
+
+  // Recordatorios propios: suenan aunque sea horario de silencio (los programaste tú).
+  for (const { reminder, occurrence, late } of dueReminders(data.reminders, now)) {
+    reminder.lastFiredAt = occurrence.toISOString();
+    if (!reminder.days.length) reminder.enabled = false;
+    dataChanged = true;
+    if (late) continue;
+    created.push(
+      notificationCenter.add(
+        {
+          type: "reminder",
+          dedupeKey: `reminder:${reminder.id}:${occurrence.toISOString()}`,
+          title: reminder.title,
+          body: reminder.notes || `Recordatorio de las ${reminder.time}`,
+          target: { kind: "reminder", id: reminder.id }
+        },
+        { now }
+      )
+    );
+  }
+
+  const quiet = isQuietTime(now, settings.quietHours);
+  for (const alert of taskDueAlerts(data.tasks, now, settings.tasks)) {
+    created.push(notificationCenter.add(alert, { silent: quiet, now }));
+  }
+
+  if (dataChanged) await persistData();
+  await deliverNotifications(created);
+
+  if (settings.jira.enabled && !getJiraConfigError() && !jiraPolling && now.getTime() >= jiraNextPollAt) {
+    jiraPolling = true;
+    jiraNextPollAt = now.getTime() + settings.jira.pollMinutes * 60 * 1000;
+    pollJira(now)
+      .then(deliverNotifications)
+      .catch(async (error) => {
+        notificationCenter.state.jira.lastError = error.message.slice(0, 300);
+        await notificationCenter.save().catch(() => {});
+        console.warn(`Aviso de Jira: ${error.message}`);
+      })
+      .finally(() => {
+        jiraPolling = false;
+      });
+  }
+}
+
+function startScheduler() {
+  const tick = () =>
+    schedulerTick().catch((error) => console.warn(`Error en el programador de avisos: ${error.message}`));
+  setTimeout(tick, 3000);
+  setInterval(tick, 30 * 1000).unref();
+  // Mantiene viva la conexión SSE a través de proxies y antivirus.
+  setInterval(() => {
+    for (const client of sseClients) client.write(": ping\n\n");
+  }, 25 * 1000).unref();
+}
+
+function reminderView(reminder, now = new Date()) {
+  const next = nextOccurrence(reminder, now);
+  return { ...reminder, nextAt: next ? next.toISOString() : null };
+}
+
+function normalizeStoredReminders(list) {
+  if (!Array.isArray(list)) return [];
+  const result = [];
+  for (const item of list) {
+    try {
+      result.push(normalizeReminder(item, { ...item, days: item.days || [], date: item.date || null }));
+    } catch (error) {
+      console.warn(`Recordatorio inválido descartado: ${error.message}`);
+    }
+  }
+  return result;
 }
 
 function publicJiraConfig() {
@@ -269,7 +477,7 @@ async function fetchBoardSprints(states = "active,closed") {
 }
 
 async function fetchSprintIssues(sprintId, storyPointsFieldId, options = {}) {
-  const { includeChangelog = false, boardColumnMap = null } = options;
+  const { includeChangelog = false, boardColumnMap = null, keepTransitions = false } = options;
   const sprintFields = [
     "summary",
     "status",
@@ -297,7 +505,7 @@ async function fetchSprintIssues(sprintId, storyPointsFieldId, options = {}) {
     for (const raw of issues) {
       const mapped = mapJiraIssue(raw, storyPointsFieldId);
       if (includeChangelog) {
-        all.push(analyzeIssueChangelog(mapped, { boardColumnMap }));
+        all.push(analyzeIssueChangelog(mapped, { boardColumnMap, keepTransitions }));
       } else {
         delete mapped.changelogHistories;
         all.push(mapped);
@@ -311,6 +519,26 @@ async function fetchSprintIssues(sprintId, storyPointsFieldId, options = {}) {
   return all;
 }
 
+// Sprint activo con el historial de cambios de cada historia (para alertas y standup).
+async function fetchMyDaySnapshot() {
+  const [storyPointsFieldId, myself, boardColumnMap, activeSprints] = await Promise.all([
+    resolveStoryPointsFieldId(),
+    resolveJiraMyself(),
+    resolveBoardColumnMap(),
+    jiraRequest(`/rest/agile/1.0/board/${encodeURIComponent(jiraConfig.boardId)}/sprint?state=active`)
+  ]);
+  const sprint = activeSprints.values?.[0] || null;
+  if (!sprint) {
+    return { sprint: null, user: myself, issues: [] };
+  }
+  const issues = await fetchSprintIssues(sprint.id, storyPointsFieldId, {
+    includeChangelog: true,
+    boardColumnMap,
+    keepTransitions: true
+  });
+  return { sprint, user: myself, issues };
+}
+
 function getStaticRoot() {
   if (fsSync.existsSync(path.join(CLIENT_DIST_DIR, "index.html"))) {
     return CLIENT_DIST_DIR;
@@ -318,29 +546,32 @@ function getStaticRoot() {
   return PUBLIC_DIR;
 }
 
-async function resolveStoryPointsFieldId() {
-  if (jiraStoryPointsFieldResolved) {
-    return jiraStoryPointsFieldId;
+// Se memoriza la promesa (no el resultado) para que las peticiones simultáneas
+// al arrancar esperen la misma consulta en lugar de recibir null.
+function resolveStoryPointsFieldId() {
+  if (!jiraStoryPointsFieldPromise) {
+    jiraStoryPointsFieldPromise = jiraRequest("/rest/api/3/field")
+      .then((fields) => {
+        const match = (fields || []).find((field) => {
+          if (!field?.id?.startsWith("customfield_")) return false;
+          const name = (field.name || "").toLowerCase();
+          const key = (field.key || "").toLowerCase();
+          return (
+            name === "story points" ||
+            name === "story point estimate" ||
+            key.includes("story.points") ||
+            key.includes("story-point")
+          );
+        });
+        return match?.id || null;
+      })
+      .catch(() => {
+        // Si Jira falla, se reintenta en la próxima petición.
+        jiraStoryPointsFieldPromise = null;
+        return null;
+      });
   }
-  jiraStoryPointsFieldResolved = true;
-  try {
-    const fields = await jiraRequest("/rest/api/3/field");
-    const matches = (fields || []).filter((field) => {
-      if (!field?.id?.startsWith("customfield_")) return false;
-      const name = (field.name || "").toLowerCase();
-      const key = (field.key || "").toLowerCase();
-      return (
-        name === "story points" ||
-        name === "story point estimate" ||
-        key.includes("story.points") ||
-        key.includes("story-point")
-      );
-    });
-    jiraStoryPointsFieldId = matches[0]?.id || null;
-  } catch {
-    jiraStoryPointsFieldId = null;
-  }
-  return jiraStoryPointsFieldId;
+  return jiraStoryPointsFieldPromise;
 }
 
 async function serveStatic(req, res, pathname) {
@@ -397,14 +628,20 @@ async function handleApi(req, res, pathname, searchParams) {
       }
 
       // Validar todo antes de tocar el respaldo o los datos vivos
-      const tasks = incoming.tasks.map((item) => normalizeTask(item));
-      const vault = incoming.vault.map((item) => normalizeVaultEntry(item));
+      // El propio registro hace de "existente": conserva id, creación, completado y última edición del respaldo.
+      const keepUpdatedAt = (normalized, item) =>
+        typeof item.updatedAt === "string" && item.updatedAt ? { ...normalized, updatedAt: item.updatedAt } : normalized;
+      const tasks = incoming.tasks.map((item) => keepUpdatedAt(normalizeTask(item, item), item));
+      const vault = incoming.vault.map((item) => keepUpdatedAt(normalizeVaultEntry(item, item), item));
       const settings = incoming.settings
         ? normalizeSettings(incoming.settings, data.settings)
         : data.settings;
+      const reminders = Array.isArray(incoming.reminders)
+        ? incoming.reminders.map((item) => normalizeReminder(item))
+        : data.reminders;
 
       await createBackup(store.dataPath, store.backupsDir, backupKeep());
-      data = { version: 1, tasks, vault, settings };
+      data = { version: 1, tasks, vault, settings, reminders };
       applySettings(settings);
       resetJiraCaches();
       await persistData();
@@ -500,6 +737,50 @@ async function handleApi(req, res, pathname, searchParams) {
     } catch (error) {
       return jsonResponse(res, 502, { error: error.message });
     }
+  }
+
+  if (req.method === "GET" && pathname === "/api/my-day") {
+    const now = new Date();
+    const configError = getJiraConfigError();
+    let jiraSnapshot = null;
+    let jiraError = configError;
+
+    if (!configError) {
+      const forceRefresh = searchParams?.get("refresh") === "1";
+      if (!forceRefresh && myDayCache.payload && myDayCache.expiresAt > now.getTime()) {
+        jiraSnapshot = myDayCache.payload;
+      } else {
+        try {
+          jiraSnapshot = await fetchMyDaySnapshot();
+          myDayCache = {
+            expiresAt: now.getTime() + data.settings.metrics.cacheMinutes * 60 * 1000,
+            payload: jiraSnapshot
+          };
+        } catch (error) {
+          jiraError = error.message;
+        }
+      }
+    }
+
+    const myIssues = jiraSnapshot
+      ? jiraSnapshot.issues.filter((issue) => matchesUser(issue, jiraSnapshot.user))
+      : [];
+    return jsonResponse(res, 200, {
+      generatedAt: now.toISOString(),
+      jiraConfigured: !configError,
+      jiraError,
+      user: jiraSnapshot?.user || null,
+      jira: jiraSnapshot
+        ? buildJiraDay({
+            sprint: jiraSnapshot.sprint,
+            issues: jiraSnapshot.issues,
+            user: jiraSnapshot.user,
+            staleDays: data.settings.myDay.staleDays,
+            now
+          })
+        : null,
+      standup: buildStandup({ tasks: data.tasks, myIssues, user: jiraSnapshot?.user || null, now })
+    });
   }
 
   if (req.method === "GET" && pathname === "/api/jira/sprints") {
@@ -681,6 +962,160 @@ async function handleApi(req, res, pathname, searchParams) {
     }
   }
 
+  // ---------- Notificaciones ----------
+
+  if (req.method === "GET" && pathname === "/api/notifications/stream") {
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-store",
+      Connection: "keep-alive"
+    });
+    res.write("retry: 5000\n\n");
+    res.write(`event: unread\ndata: ${JSON.stringify({ unread: notificationCenter.unreadCount() })}\n\n`);
+    sseClients.add(res);
+    req.on("close", () => sseClients.delete(res));
+    return;
+  }
+
+  if (req.method === "GET" && pathname === "/api/notifications") {
+    return jsonResponse(res, 200, notificationsSnapshot());
+  }
+
+  if (req.method === "GET" && pathname === "/api/notifications/status") {
+    return jsonResponse(res, 200, {
+      nativeSupported: nativeNotificationsSupported(),
+      platform: process.platform,
+      openTabs: sseClients.size,
+      jira: {
+        configured: !getJiraConfigError(),
+        lastCheckedAt: notificationCenter.state.jira.lastCheckedAt,
+        lastError: notificationCenter.state.jira.lastError
+      },
+      autostart: await getAutostart()
+    });
+  }
+
+  if (req.method === "POST" && pathname === "/api/notifications/read-all") {
+    notificationCenter.markAllRead();
+    await notificationCenter.save();
+    sseSend("unread", { unread: 0 });
+    return jsonResponse(res, 200, notificationsSnapshot());
+  }
+
+  if (req.method === "DELETE" && pathname === "/api/notifications") {
+    notificationCenter.clear();
+    await notificationCenter.save();
+    sseSend("unread", { unread: 0 });
+    return jsonResponse(res, 200, notificationsSnapshot());
+  }
+
+  if (req.method === "POST" && pathname === "/api/notifications/test") {
+    let body = {};
+    try {
+      body = await parseBody(req);
+    } catch {}
+    const item = notificationCenter.add({
+      type: "test",
+      title: "Notificación de prueba",
+      body: "Si ves esto, los avisos de Task Vault funcionan."
+    });
+    await notificationCenter.save();
+    sseSend("notification", { notification: item, alert: body.channel !== "native" });
+    sseSend("unread", { unread: notificationCenter.unreadCount() });
+    // channel "native": fuerza la notificación del sistema aunque haya pestañas abiertas (para probarla).
+    if (body.channel === "native") {
+      const result = await sendNativeNotification({ title: item.title, body: item.body, url: appUrl() });
+      return jsonResponse(res, result.ok ? 200 : 502, result);
+    }
+    return jsonResponse(res, 200, { ok: true });
+  }
+
+  const notificationMatch = pathname.match(/^\/api\/notifications\/([^/]+)\/(read|snooze)$/);
+  if (notificationMatch && req.method === "POST") {
+    const [, id, action] = notificationMatch;
+    if (action === "read") {
+      const item = notificationCenter.markRead(id);
+      if (!item) return notFound(res);
+      await notificationCenter.save();
+      sseSend("unread", { unread: notificationCenter.unreadCount() });
+      return jsonResponse(res, 200, item);
+    }
+    try {
+      const body = await parseBody(req);
+      const minutes = Number(body.minutes);
+      if (!Number.isFinite(minutes) || minutes < 1 || minutes > 7 * 24 * 60) {
+        return jsonResponse(res, 400, { error: "Tiempo para posponer inválido" });
+      }
+      const item = notificationCenter.snooze(id, new Date(Date.now() + minutes * 60 * 1000));
+      if (!item) return notFound(res);
+      await notificationCenter.save();
+      sseSend("unread", { unread: notificationCenter.unreadCount() });
+      return jsonResponse(res, 200, notificationsSnapshot());
+    } catch (error) {
+      return jsonResponse(res, 400, { error: error.message });
+    }
+  }
+
+  // ---------- Recordatorios ----------
+
+  const reminderMatch = pathname.match(/^\/api\/reminders(?:\/([^/]+))?$/);
+  if (reminderMatch) {
+    const id = reminderMatch[1];
+    if (req.method === "GET" && !id) {
+      const now = new Date();
+      return jsonResponse(res, 200, { reminders: data.reminders.map((item) => reminderView(item, now)) });
+    }
+    if (req.method === "POST" && !id) {
+      try {
+        const reminder = normalizeReminder(await parseBody(req));
+        data.reminders.push(reminder);
+        await persistData();
+        return jsonResponse(res, 201, reminderView(reminder));
+      } catch (error) {
+        return jsonResponse(res, 400, { error: error.message });
+      }
+    }
+    const idx = id ? data.reminders.findIndex((item) => item.id === id) : -1;
+    if (id && idx === -1) return notFound(res);
+    if (req.method === "PUT" && id) {
+      try {
+        const reminder = normalizeReminder(await parseBody(req), data.reminders[idx]);
+        data.reminders[idx] = reminder;
+        await persistData();
+        return jsonResponse(res, 200, reminderView(reminder));
+      } catch (error) {
+        return jsonResponse(res, 400, { error: error.message });
+      }
+    }
+    if (req.method === "DELETE" && id) {
+      data.reminders.splice(idx, 1);
+      await persistData();
+      return jsonResponse(res, 204, {});
+    }
+  }
+
+  // ---------- Iniciar con el sistema ----------
+
+  if (pathname === "/api/system/autostart") {
+    if (req.method === "GET") {
+      return jsonResponse(res, 200, await getAutostart());
+    }
+    if (req.method === "PUT") {
+      try {
+        const body = await parseBody(req);
+        const result = await setAutostart(Boolean(body.enabled), {
+          nodePath: process.execPath,
+          serverPath: path.join(ROOT, "server.js"),
+          cwd: ROOT,
+          logPath: path.join(DATA_DIR, "server.log")
+        });
+        return jsonResponse(res, 200, result);
+      } catch (error) {
+        return jsonResponse(res, 400, { error: error.message });
+      }
+    }
+  }
+
   const taskMatch = pathname.match(/^\/api\/tasks(?:\/([^/]+))?$/);
   if (taskMatch) {
     const id = taskMatch[1];
@@ -782,8 +1217,12 @@ async function startServer() {
     console.warn(`Configuración inválida en data.json, usando valores por defecto: ${error.message}`);
     data.settings = normalizeSettings({});
   }
+  data.reminders = normalizeStoredReminders(data.reminders);
   applySettings(data.settings);
   await createBackup(store.dataPath, store.backupsDir, backupKeep());
+
+  notificationCenter = new NotificationCenter(path.join(DATA_DIR, "notifications.json"));
+  await notificationCenter.load();
 
   const server = http.createServer(async (req, res) => {
     if (!isAllowedHeaders(req)) {
@@ -798,9 +1237,23 @@ async function startServer() {
     return serveStatic(req, res, pathname);
   });
 
+  server.on("error", (error) => {
+    if (error.code === "EADDRINUSE") {
+      // Ya hay una instancia corriendo (p. ej. la que arranca con el sistema): solo se abre la app.
+      const address = `http://${HOST}:${PORT}`;
+      console.log(`Task Vault ya está corriendo en ${address}`);
+      if (!process.env.NO_OPEN) openBrowser(address);
+      process.exitCode = 0;
+      return;
+    }
+    console.error(error);
+    process.exitCode = 1;
+  });
+
   server.listen(PORT, HOST, () => {
     const address = `http://${HOST}:${PORT}`;
     console.log(`Local Task Vault running at ${address}`);
+    startScheduler();
     if (!process.env.NO_OPEN) {
       openBrowser(address);
     }

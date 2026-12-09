@@ -39,6 +39,56 @@ DATA_DIR="/ruta/a/mi/carpeta" node server.js
 npm test
 ```
 
+## Mi día
+
+Pantalla de inicio (atajo `H`) que reúne lo del día:
+
+- **Necesita tu atención:** historias tuyas devueltas de QA en este sprint, bloqueadas o sin moverse
+  en desarrollo/QA más de N días (configurable), y tareas operativas atrasadas.
+- **Hoy:** tareas atrasadas, de hoy, urgentes sin fecha y en curso.
+- **Mi sprint:** avance en Story Points, historias por etapa y tus historias abiertas.
+- **Accesos rápidos:** favoritos y lo más usado de la Bóveda.
+- **Standup:** "Ayer / Hoy / Bloqueos" armado con tus tareas cerradas y tus propios movimientos en Jira
+  desde el día hábil anterior (el lunes mira desde el viernes). Botón para copiarlo.
+
+Al tocar una tarea o historia se abre su detalle en un panel lateral sin salir de la pantalla.
+
+## Notificaciones y recordatorios
+
+La campanita de la barra superior guarda los últimos 200 avisos (sin leer, posponer, borrar). Qué avisa:
+
+- **Jira:** una historia tuya devuelta de QA/Hecho a desarrollo, y comentarios nuevos de otras personas
+  en tus historias (indica si te mencionan). El servidor revisa Jira cada N minutos (configurable) con
+  una sola búsqueda; la primera vez solo fija el punto de partida y no avisa de lo anterior.
+- **Tareas por vencer:** a la hora elegida, un aviso por tarea pendiente que vence hoy o en los próximos
+  N días, y uno diario por cada tarea atrasada.
+- **Recordatorios propios:** una vez o repetidos (todos los días, lunes a viernes o días concretos).
+  Suenan aunque sea horario de silencio. Si el equipo estaba apagado y pasaron más de 2 h, no se avisa.
+
+Cómo llegan:
+
+- **Con la app abierta:** aviso dentro de la app si la pestaña está al frente, o notificación del
+  navegador si está en segundo plano (hay que permitirla una vez; al hacer clic abre la historia o tarea).
+- **Sin la app abierta:** notificación del sistema. En Windows se usa PowerShell (viene con el sistema) y
+  al hacer clic se abre la app; en macOS, `osascript` (el clic no abre la app, el aviso queda en la
+  campanita); en Linux, `notify-send`. Más de 3 avisos a la vez se agrupan en uno.
+- **Horario de silencio:** los avisos de Jira y tareas de ese horario quedan en la campanita sin sonar.
+
+**Iniciar con el sistema** (Configuración → Notificaciones) arranca el servidor sin ventana al iniciar
+sesión, para que los avisos lleguen sin abrir la app: en Windows crea `Task Vault Local.vbs` en la
+carpeta Inicio del usuario; en macOS, `~/Library/LaunchAgents/com.taskvault.local.plist` (efectivo
+desde el próximo inicio de sesión). Si ya hay un servidor corriendo, `start.cmd` / `node server.js`
+solo abre la app.
+
+Los avisos y el estado del vigilante se guardan aparte en `data/notifications.json` (no entra en
+respaldos ni exportaciones); los recordatorios sí van en `data.json`.
+
+- `GET /api/notifications` · `GET /api/notifications/stream` (SSE) · `GET /api/notifications/status`
+- `POST /api/notifications/:id/read` · `POST /api/notifications/:id/snooze` · `POST /api/notifications/read-all`
+- `DELETE /api/notifications` · `POST /api/notifications/test`
+- `GET|POST /api/reminders` · `PUT|DELETE /api/reminders/:id`
+- `GET|PUT /api/system/autostart`
+
 ## Configuración
 
 La pantalla **Configuración** (barra lateral, icono de engranaje o `Ctrl+K` → "Abrir configuración") permite:
@@ -48,7 +98,11 @@ La pantalla **Configuración** (barra lateral, icono de engranaje o `Ctrl+K` →
 - **Columnas del tablero:** asignar cada columna a una etapa (Por hacer, En desarrollo, Bloqueado,
   QA / revisión, Hecho). Las métricas usan esto para tiempos por etapa, cycle time y devoluciones.
 - **Métricas:** cuántos sprints cerrados analizar y minutos de caché.
-- **General:** vista que se abre al iniciar.
+- **General:** vista que se abre al iniciar (por defecto, Mi día).
+- **Mi día:** días sin moverse para marcar una historia como estancada.
+- **Notificaciones:** qué avisa, cada cuánto revisa Jira, hora del aviso de tareas, horario de silencio,
+  notificación del sistema, pruebas e iniciar con el sistema.
+- **Recordatorios:** crear, editar, pausar y eliminar recordatorios propios.
 - **Respaldos:** cuántos conservar y cada cuántos cambios crear uno.
 
 Todo excepto la conexión con Jira se guarda en `data.json` (clave `settings`).
@@ -71,6 +125,7 @@ Endpoints expuestos:
 - `GET /api/jira/issue/:key` (detalle completo de historia)
 - `GET /api/jira/metrics[?refresh=1]` (métricas de sprint activo + velocidad histórica personal y de equipo)
 - `GET /api/jira/board-columns` (columnas del tablero con su etapa asignada y la automática)
+- `GET /api/my-day[?refresh=1]` (alertas, avance del sprint y standup; funciona sin Jira con solo tareas locales)
 - `GET|PUT /api/settings` · `PUT /api/settings/jira` · `POST /api/settings/jira/test`
 
 ## Seguridad implementada

@@ -6,3 +6,5 @@ data/backups/*.json
 .env.local
 data/data.json.tmp
 *.log
+data/notifications.json
+data/notifications.json.tmp

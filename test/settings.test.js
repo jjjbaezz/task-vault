@@ -15,9 +15,16 @@ const {
 test("normalizeSettings fills defaults and keeps current values for missing fields", () => {
   const first = normalizeSettings({});
   assert.deepEqual(first, {
-    general: { defaultView: "tasks:operational-today" },
+    general: { defaultView: "home:my-day" },
+    myDay: { staleDays: 3 },
     metrics: { closedSprints: 5, cacheMinutes: 2, columnStages: {} },
-    backups: { keep: 30, everyNChanges: 15 }
+    backups: { keep: 30, everyNChanges: 15 },
+    notifications: {
+      native: true,
+      quietHours: { enabled: false, start: "19:00", end: "08:00", weekends: true },
+      jira: { enabled: true, returned: true, comments: true, pollMinutes: 5 },
+      tasks: { enabled: true, time: "09:00", leadDays: 1, overdue: true }
+    }
   });
 
   const updated = normalizeSettings({ metrics: { closedSprints: 8 } }, first);

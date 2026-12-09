@@ -8,6 +8,7 @@ import {
   Search,
   Settings,
   Sun,
+  Sunrise,
   Zap
 } from "lucide-react";
 import type { JiraIssue, Task, VaultEntry } from "../types";
@@ -27,6 +28,7 @@ interface CommandPaletteProps {
   onNewVault: () => void;
   onOpenMetrics: () => void;
   onOpenSettings: () => void;
+  onOpenMyDay: () => void;
   onToggleTheme: () => void;
 }
 
@@ -35,7 +37,7 @@ interface PaletteItem {
   group: string;
   title: string;
   subtitle?: string;
-  icon: "task" | "jira" | "vault" | "action" | "metrics" | "settings" | "theme";
+  icon: "task" | "jira" | "vault" | "action" | "metrics" | "settings" | "myday" | "theme";
   onSelect: () => void;
 }
 
@@ -53,6 +55,7 @@ export function CommandPalette({
   onNewVault,
   onOpenMetrics,
   onOpenSettings,
+  onOpenMyDay,
   onToggleTheme
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
@@ -71,6 +74,17 @@ export function CommandPalette({
     const q = query.trim().toLowerCase();
 
     const allQuickActions: PaletteItem[] = [
+      {
+        id: "act-my-day",
+        group: "Acciones rápidas",
+        title: "Ir a Mi día",
+        subtitle: "Atajo: H · alertas, tareas de hoy, sprint y standup",
+        icon: "myday",
+        onSelect: () => {
+          onOpenMyDay();
+          onClose();
+        }
+      },
       {
         id: "act-new-task",
         group: "Acciones rápidas",
@@ -190,7 +204,7 @@ export function CommandPalette({
       }));
 
     return [...quickActions, ...taskItems, ...jiraItems, ...vaultItems];
-  }, [query, tasks, jiraIssues, vault, theme, onClose, onNewTask, onNewVault, onOpenMetrics, onOpenSettings, onSelectJira, onSelectTask, onSelectVault, onToggleTheme]);
+  }, [query, tasks, jiraIssues, vault, theme, onClose, onNewTask, onNewVault, onOpenMetrics, onOpenMyDay, onOpenSettings, onSelectJira, onSelectTask, onSelectVault, onToggleTheme]);
 
   useEffect(() => {
     setActiveIndex(0);
@@ -229,6 +243,8 @@ export function CommandPalette({
         return <BookOpen className="h-4 w-4 text-emerald-500" />;
       case "metrics":
         return <BarChart3 className="h-4 w-4 text-indigo-500" />;
+      case "myday":
+        return <Sunrise className="h-4 w-4 text-orange-500" />;
       case "settings":
         return <Settings className="h-4 w-4 text-[var(--muted)]" />;
       case "theme":

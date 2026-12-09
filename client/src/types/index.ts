@@ -43,9 +43,22 @@ export interface LocalDataResponse {
 
 export type JiraStage = "todo" | "dev" | "blocked" | "qa" | "done";
 
+export interface NotificationSettings {
+  /** Notificación nativa del sistema cuando no hay ninguna pestaña de la app abierta. */
+  native: boolean;
+  quietHours: { enabled: boolean; start: string; end: string; weekends: boolean };
+  jira: { enabled: boolean; returned: boolean; comments: boolean; pollMinutes: number };
+  tasks: { enabled: boolean; time: string; leadDays: number; overdue: boolean };
+}
+
 export interface AppSettings {
+  notifications: NotificationSettings;
   general: {
     defaultView: ViewKey;
+  };
+  myDay: {
+    /** días sin moverse en desarrollo o QA para marcar una historia como estancada */
+    staleDays: number;
   };
   metrics: {
     closedSprints: number;
@@ -213,6 +226,7 @@ export interface JiraMetricsPayload {
 }
 
 export type ViewKey =
+  | "home:my-day"
   | "tasks:operational-today"
   | "tasks:operational-overdue"
   | "tasks:operational-priority"
@@ -238,4 +252,129 @@ export interface ToastItem {
   id: string;
   message: string;
   variant: "info" | "success" | "error";
+}
+
+export type MyDayAttentionKind = "returned" | "blocked" | "stale";
+
+export interface MyDayAttentionItem {
+  kind: MyDayAttentionKind;
+  days: number;
+  detail: string;
+  at?: string;
+  issue: JiraAnalyzedIssue;
+}
+
+export interface MyDaySprint extends JiraSprint {
+  daysLeft: number | null;
+}
+
+export interface MyDayJira {
+  sprint: MyDaySprint | null;
+  progress: {
+    totalCount: number;
+    completedCount: number;
+    totalPoints: number;
+    completedPoints: number;
+    pointsCompletionRate: number;
+  } | null;
+  stageCounts: { todo: number; dev: number; blocked: number; qa: number } | null;
+  attention: MyDayAttentionItem[];
+  openIssues: JiraAnalyzedIssue[];
+}
+
+export interface StandupItem {
+  kind: "issue" | "task";
+  /** Clave de Jira (solo para historias). */
+  key: string | null;
+  title: string;
+  /** Estado de Jira: al que la moviste (Ayer) o el actual (Hoy / Bloqueos). */
+  status: string | null;
+  /** Etapa del estado (dev, qa, blocked, done…) o estado de la tarea local. */
+  stage: string | null;
+  url: string | null;
+}
+
+export interface StandupSummary {
+  since: string;
+  sinceLabel: string;
+  yesterday: StandupItem[];
+  today: StandupItem[];
+  blockers: StandupItem[];
+  /** Versión en texto plano, lista para pegar en la daily. */
+  text: string;
+}
+
+export interface MyDayResponse {
+  generatedAt: string;
+  jiraConfigured: boolean;
+  jiraError: string | null;
+  user: JiraUser | null;
+  jira: MyDayJira | null;
+  standup: StandupSummary;
+}
+
+// ---------- Notificaciones y recordatorios ----------
+
+export type NotificationType =
+  | "jira-returned"
+  | "jira-comment"
+  | "jira-mention"
+  | "task-due"
+  | "task-overdue"
+  | "reminder"
+  | "test";
+
+export type NotificationTarget =
+  | { kind: "jira"; key: string; url: string | null }
+  | { kind: "task"; id: string }
+  | { kind: "reminder"; id: string };
+
+export interface AppNotification {
+  id: string;
+  type: NotificationType;
+  title: string;
+  body: string;
+  target: NotificationTarget | null;
+  createdAt: string;
+  readAt: string | null;
+  /** Llegó en horario de silencio: está en la campanita pero no avisó. */
+  silent: boolean;
+}
+
+export interface NotificationsResponse {
+  items: AppNotification[];
+  unread: number;
+}
+
+export interface Reminder {
+  id: string;
+  title: string;
+  notes: string;
+  /** HH:MM, hora local */
+  time: string;
+  /** 0 = domingo … 6 = sábado; vacío = una sola vez (usa `date`) */
+  days: number[];
+  date: string | null;
+  enabled: boolean;
+  lastFiredAt: string | null;
+  nextAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type ReminderInput = Pick<Reminder, "title" | "notes" | "time" | "days" | "date" | "enabled">;
+
+export interface AutostartInfo {
+  supported: boolean;
+  enabled: boolean;
+  platform: string;
+  path?: string;
+}
+
+export interface NotificationStatus {
+  nativeSupported: boolean;
+  platform: string;
+  openTabs: number;
+  jira: { configured: boolean; lastCheckedAt: string | null; lastError: string | null };
+  autostart: AutostartInfo;
 }

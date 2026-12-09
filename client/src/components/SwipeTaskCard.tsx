@@ -1,5 +1,5 @@
-import { useRef, useState } from "react";
-import { Check, Trash2 } from "lucide-react";
+import { useId, useRef, useState } from "react";
+import { Check, ChevronDown, StickyNote, Trash2 } from "lucide-react";
 import type { Task } from "../types";
 import {
   cn,
@@ -29,6 +29,8 @@ export function SwipeTaskCard({
 }: SwipeTaskCardProps) {
   const [offset, setOffset] = useState(0);
   const [open, setOpen] = useState(false);
+  const [notesOpen, setNotesOpen] = useState(false);
+  const notesId = useId();
   const draggingRef = useRef(false);
   const skipClickRef = useRef(false);
   const startXRef = useRef(0);
@@ -37,6 +39,7 @@ export function SwipeTaskCard({
   const level = getTaskPrioritySignal(task.priority);
   const isDone = task.status === "done";
   const isOverdue = !isDone && Boolean(task.dueDate && task.dueDate < todayString());
+  const notes = (task.notes || "").trim();
 
   const accentBar =
     level === "high"
@@ -74,7 +77,8 @@ export function SwipeTaskCard({
         : "border-[var(--line)] bg-[var(--panel-soft)] text-[var(--text-secondary)] hover:border-[var(--primary)] hover:text-[var(--primary)]";
 
   const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-    if ((event.target as HTMLElement).closest("[data-status-toggle]")) return;
+    // Los controles internos y el texto de las notas no inician el gesto de deslizar.
+    if ((event.target as HTMLElement).closest("[data-status-toggle], [data-no-swipe]")) return;
     startXRef.current = event.clientX;
     startOffsetRef.current = open ? -MAX_REVEAL : 0;
     draggingRef.current = false;
@@ -149,6 +153,8 @@ export function SwipeTaskCard({
           onSelect();
         }}
         onKeyDown={(e) => {
+          // Solo cuando el foco está en la tarjeta, no en un botón interno.
+          if (e.target !== e.currentTarget) return;
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
             onSelect();
@@ -217,6 +223,30 @@ export function SwipeTaskCard({
                 {task.project}
               </span>
             )}
+
+            {notes && (
+              <button
+                type="button"
+                data-no-swipe="true"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setNotesOpen((value) => !value);
+                }}
+                aria-expanded={notesOpen}
+                aria-controls={notesId}
+                title={notesOpen ? "Ocultar notas" : "Ver notas"}
+                className={cn(
+                  "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10.5px] font-semibold transition",
+                  notesOpen
+                    ? "border-[var(--primary-border)] bg-[var(--primary-soft)] text-[var(--primary)]"
+                    : "border-[var(--line)] text-[var(--muted)] hover:border-[var(--primary)] hover:text-[var(--primary)]"
+                )}
+              >
+                <StickyNote className="h-3 w-3" />
+                Notas
+                <ChevronDown className={cn("h-3 w-3 transition-transform", notesOpen && "rotate-180")} />
+              </button>
+            )}
           </div>
 
           <span
@@ -228,6 +258,17 @@ export function SwipeTaskCard({
             {isOverdue ? `Vencida · ${formatShortDate(task.dueDate)}` : formatShortDate(task.dueDate)}
           </span>
         </div>
+
+        {notes && notesOpen && (
+          <div
+            id={notesId}
+            data-no-swipe="true"
+            onClick={(e) => e.stopPropagation()}
+            className="mt-2.5 max-h-48 cursor-text select-text overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-[var(--line)] bg-[var(--panel-soft)] px-3 py-2 text-[12.5px] leading-relaxed text-[var(--text-secondary)]"
+          >
+            {notes}
+          </div>
+        )}
       </div>
     </div>
   );

@@ -1,5 +1,11 @@
 import type {
+  AppNotification,
   AppSettings,
+  AutostartInfo,
+  NotificationStatus,
+  NotificationsResponse,
+  Reminder,
+  ReminderInput,
   BoardColumnInfo,
   JiraConnectionInfo,
   JiraConnectionInput,
@@ -10,6 +16,7 @@ import type {
   JiraSprint,
   JiraUser,
   LocalDataResponse,
+  MyDayResponse,
   SettingsResponse,
   Task,
   VaultEntry
@@ -71,6 +78,9 @@ export const api = {
   getJiraMetrics: (refresh = false) =>
     request<JiraMetricsPayload>(refresh ? "/api/jira/metrics?refresh=1" : "/api/jira/metrics"),
 
+  getMyDay: (refresh = false) =>
+    request<MyDayResponse>(refresh ? "/api/my-day?refresh=1" : "/api/my-day"),
+
   getSettings: () => request<SettingsResponse>("/api/settings"),
   updateSettings: (payload: Partial<AppSettings>) =>
     request<SettingsResponse>("/api/settings", { method: "PUT", body: JSON.stringify(payload) }),
@@ -84,5 +94,37 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload)
     }),
-  getBoardColumns: () => request<{ columns: BoardColumnInfo[] }>("/api/jira/board-columns")
+  getBoardColumns: () => request<{ columns: BoardColumnInfo[] }>("/api/jira/board-columns"),
+
+  getNotifications: () => request<NotificationsResponse>("/api/notifications"),
+  getNotificationStatus: () => request<NotificationStatus>("/api/notifications/status"),
+  markNotificationRead: (id: string) =>
+    request<AppNotification>(`/api/notifications/${encodeURIComponent(id)}/read`, { method: "POST" }),
+  markAllNotificationsRead: () =>
+    request<NotificationsResponse>("/api/notifications/read-all", { method: "POST" }),
+  clearNotifications: () => request<NotificationsResponse>("/api/notifications", { method: "DELETE" }),
+  snoozeNotification: (id: string, minutes: number) =>
+    request<NotificationsResponse>(`/api/notifications/${encodeURIComponent(id)}/snooze`, {
+      method: "POST",
+      body: JSON.stringify({ minutes })
+    }),
+  testNotification: (channel: "app" | "native") =>
+    request<{ ok: boolean; error?: string }>("/api/notifications/test", {
+      method: "POST",
+      body: JSON.stringify({ channel })
+    }),
+
+  getReminders: () => request<{ reminders: Reminder[] }>("/api/reminders"),
+  createReminder: (payload: ReminderInput) =>
+    request<Reminder>("/api/reminders", { method: "POST", body: JSON.stringify(payload) }),
+  updateReminder: (id: string, payload: Partial<ReminderInput>) =>
+    request<Reminder>(`/api/reminders/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(payload)
+    }),
+  deleteReminder: (id: string) =>
+    request<void>(`/api/reminders/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
+  setAutostart: (enabled: boolean) =>
+    request<AutostartInfo>("/api/system/autostart", { method: "PUT", body: JSON.stringify({ enabled }) })
 };
