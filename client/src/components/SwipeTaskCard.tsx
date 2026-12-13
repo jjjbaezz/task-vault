@@ -134,7 +134,7 @@ export function SwipeTaskCard({
         <div className="flex items-start justify-between gap-3">
           <span
             className={cn(
-              "line-clamp-2 text-[14px] font-semibold leading-snug text-[var(--text)]",
+              "line-clamp-2 text-[15px] font-semibold leading-snug text-[var(--text)]",
               isDone && "text-[var(--muted)] line-through"
             )}
           >
@@ -147,7 +147,7 @@ export function SwipeTaskCard({
             />
             <span
               className={cn(
-                "rounded-md border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider",
+                "rounded-md border px-2 py-0.5 text-[11px] font-bold uppercase tracking-wider",
                 priorityBadgeClass
               )}
             >
@@ -170,7 +170,7 @@ export function SwipeTaskCard({
               aria-expanded={Boolean(statusMenu)}
               title="Cambiar estado"
               className={cn(
-                "inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10.5px] font-bold uppercase tracking-wide transition",
+                "inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wide transition",
                 statusBadgeClass
               )}
             >
@@ -224,13 +224,13 @@ export function SwipeTaskCard({
               )}
 
             {task.jiraIssueKey && (
-              <span className="rounded-md border border-[var(--primary-border)] bg-[var(--primary-soft)] px-1.5 py-0.5 font-mono text-[10.5px] font-bold text-[var(--primary)]">
+              <span className="rounded-md border border-[var(--primary-border)] bg-[var(--primary-soft)] px-1.5 py-0.5 font-mono text-[11.5px] font-bold text-[var(--primary)]">
                 {task.jiraIssueKey}
               </span>
             )}
 
             {task.project && (
-              <span className="max-w-[140px] truncate text-[11.5px] text-[var(--muted)]">
+              <span className="max-w-[160px] truncate text-[12.5px] text-[var(--muted)]">
                 {task.project}
               </span>
             )}
@@ -247,7 +247,7 @@ export function SwipeTaskCard({
                 aria-controls={notesId}
                 title={notesOpen ? "Ocultar notas" : "Ver notas"}
                 className={cn(
-                  "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10.5px] font-semibold transition",
+                  "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-semibold transition",
                   notesOpen
                     ? "border-[var(--primary-border)] bg-[var(--primary-soft)] text-[var(--primary)]"
                     : "border-[var(--line)] text-[var(--muted)] hover:border-[var(--primary)] hover:text-[var(--primary)]"
@@ -262,7 +262,7 @@ export function SwipeTaskCard({
 
           <span
             className={cn(
-              "shrink-0 text-[12px] font-medium",
+              "shrink-0 text-[12.5px] font-medium",
               isOverdue ? "font-semibold text-red-500" : "text-[var(--muted)]"
             )}
           >

@@ -6,6 +6,8 @@ const { exec } = require("node:child_process");
 const {
   createBackup,
   ensureStore,
+  normalizeJiraIssueKey,
+  normalizeJiraNotes,
   normalizeTask,
   normalizeVaultEntry,
   readData,
@@ -16,8 +18,12 @@ const {
   buildBoardColumnMap,
   buildSprintMetricsPayload,
   classifyStage,
+  findCustomFieldIds,
+  isFlaggedFieldValue,
+  mapJiraTransitions,
   matchesUser,
-  setColumnStageOverrides
+  setColumnStageOverrides,
+  textToAdf
 } = require("./lib/jira-metrics");
 const {
   JIRA_ENV_KEYS,
@@ -88,7 +94,7 @@ const jiraConfig = {
 let store;
 let data;
 let writesSinceBackup = 0;
-let jiraStoryPointsFieldPromise = null;
+let jiraCustomFieldsPromise = null;
 let jiraMyselfCache = null;
 let jiraBoardColumnMapCache = null;
 let jiraMetricsCache = { expiresAt: 0, payload: null };
@@ -179,7 +185,7 @@ function resetJiraCaches({ connection = false } = {}) {
   jiraMetricsCache = { expiresAt: 0, payload: null };
   myDayCache = { expiresAt: 0, payload: null };
   if (connection) {
-    jiraStoryPointsFieldPromise = null;
+    jiraCustomFieldsPromise = null;
     jiraMyselfCache = null;
     // Otra cuenta o tablero: el vigilante de Jira vuelve a empezar sin avisar de lo anterior.
     if (notificationCenter) {
@@ -230,7 +236,7 @@ async function deliverNotifications(items) {
   if (!alerting.length || sseClients.size > 0 || !data.settings.notifications.native) return;
   const single = grouped ? null : alerting;
   const batch = single || [
-    { title: `Tienes ${alerting.length} avisos nuevos`, body: "Ábrelos en la campanita de Task Vault.", id: null }
+    { title: `Tienes ${alerting.length} avisos nuevos`, body: "Ábrelos en la campanita de WorkDeck.", id: null }
   ];
   for (const item of batch) {
     const result = await sendNativeNotification({
@@ -311,7 +317,9 @@ async function schedulerTick() {
           dedupeKey: `reminder:${reminder.id}:${occurrence.toISOString()}`,
           title: reminder.title,
           body: reminder.notes || `Recordatorio de las ${reminder.time}`,
-          target: { kind: "reminder", id: reminder.id }
+          target: reminder.jiraIssueKey
+            ? { kind: "jira", key: reminder.jiraIssueKey, url: getJiraBrowseUrl(reminder.jiraIssueKey) }
+            : { kind: "reminder", id: reminder.id }
         },
         { now }
       )
@@ -468,19 +476,45 @@ async function fillMissingBoardNames() {
   if (changed) await persistData();
 }
 
-async function jiraRequest(pathname, config = jiraConfig) {
+function formatJiraError(status, rawBody) {
+  try {
+    const parsed = JSON.parse(rawBody);
+    const messages = [
+      ...(Array.isArray(parsed.errorMessages) ? parsed.errorMessages : []),
+      ...(parsed.errors && typeof parsed.errors === "object"
+        ? Object.entries(parsed.errors).map(([field, msg]) => `${field}: ${msg}`)
+        : [])
+    ].filter(Boolean);
+    if (messages.length) return `Jira (${status}): ${messages.join(" · ").slice(0, 260)}`;
+  } catch {}
+  return `Jira request failed (${status}): ${String(rawBody || "").slice(0, 200)}`;
+}
+
+async function jiraRequest(pathname, config = jiraConfig, options = {}) {
   const auth = Buffer.from(`${config.email}:${config.apiToken}`).toString("base64");
+  const method = options.method || "GET";
+  const headers = {
+    Accept: "application/json",
+    Authorization: `Basic ${auth}`
+  };
+  let body;
+  if (options.body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    body = typeof options.body === "string" ? options.body : JSON.stringify(options.body);
+  }
   const response = await fetch(`${config.baseUrl}${pathname}`, {
-    headers: {
-      Accept: "application/json",
-      Authorization: `Basic ${auth}`
-    }
+    method,
+    headers,
+    body
   });
   if (!response.ok) {
-    const body = await response.text();
-    throw new Error(`Jira request failed (${response.status}): ${body.slice(0, 200)}`);
+    const text = await response.text();
+    throw new Error(formatJiraError(response.status, text));
   }
-  return response.json();
+  if (response.status === 204) return null;
+  const text = await response.text();
+  if (!text) return null;
+  return JSON.parse(text);
 }
 
 function getJiraBrowseUrl(issueKey) {
@@ -488,8 +522,12 @@ function getJiraBrowseUrl(issueKey) {
   return `${jiraConfig.baseUrl.replace(/\/+$/, "")}/browse/${encodeURIComponent(issueKey)}`;
 }
 
-function mapJiraIssue(issue, storyPointsFieldId = null) {
+function mapJiraIssue(issue, customFields = {}) {
   const fields = issue.fields || {};
+  const storyPointsFieldId =
+    typeof customFields === "string" ? customFields : customFields?.storyPointsFieldId || null;
+  const flaggedFieldId =
+    typeof customFields === "object" && customFields ? customFields.flaggedFieldId || null : null;
   return {
     key: issue.key,
     summary: fields.summary || "",
@@ -500,6 +538,7 @@ function mapJiraIssue(issue, storyPointsFieldId = null) {
     assigneeAccountId: fields.assignee?.accountId || null,
     priority: fields.priority?.name || "",
     storyPoints: storyPointsFieldId ? fields[storyPointsFieldId] ?? null : null,
+    flagged: flaggedFieldId ? isFlaggedFieldValue(fields[flaggedFieldId]) : false,
     created: fields.created || null,
     updated: fields.updated || null,
     browseUrl: getJiraBrowseUrl(issue.key),
@@ -557,8 +596,12 @@ async function fetchBoardSprints(states = "active,closed") {
   return all;
 }
 
-async function fetchSprintIssues(sprintId, storyPointsFieldId, options = {}) {
+async function fetchSprintIssues(sprintId, customFields, options = {}) {
   const { includeChangelog = false, boardColumnMap = null, keepTransitions = false } = options;
+  const storyPointsFieldId =
+    typeof customFields === "string" ? customFields : customFields?.storyPointsFieldId || null;
+  const flaggedFieldId =
+    typeof customFields === "object" && customFields ? customFields.flaggedFieldId || null : null;
   const sprintFields = [
     "summary",
     "status",
@@ -567,7 +610,8 @@ async function fetchSprintIssues(sprintId, storyPointsFieldId, options = {}) {
     "issuetype",
     "created",
     "updated",
-    storyPointsFieldId
+    storyPointsFieldId,
+    flaggedFieldId
   ]
     .filter(Boolean)
     .join(",");
@@ -584,7 +628,7 @@ async function fetchSprintIssues(sprintId, storyPointsFieldId, options = {}) {
     );
     const issues = payload.issues || [];
     for (const raw of issues) {
-      const mapped = mapJiraIssue(raw, storyPointsFieldId);
+      const mapped = mapJiraIssue(raw, { storyPointsFieldId, flaggedFieldId });
       if (includeChangelog) {
         all.push(analyzeIssueChangelog(mapped, { boardColumnMap, keepTransitions }));
       } else {
@@ -602,8 +646,8 @@ async function fetchSprintIssues(sprintId, storyPointsFieldId, options = {}) {
 
 // Sprint activo con el historial de cambios de cada historia (para alertas y standup).
 async function fetchMyDaySnapshot() {
-  const [storyPointsFieldId, myself, boardColumnMap, activeSprints] = await Promise.all([
-    resolveStoryPointsFieldId(),
+  const [customFields, myself, boardColumnMap, activeSprints] = await Promise.all([
+    resolveJiraCustomFields(),
     resolveJiraMyself(),
     resolveBoardColumnMap(),
     jiraRequest(`/rest/agile/1.0/board/${encodeURIComponent(jiraConfig.boardId)}/sprint?state=active`)
@@ -612,7 +656,7 @@ async function fetchMyDaySnapshot() {
   if (!sprint) {
     return { sprint: null, user: myself, issues: [] };
   }
-  const issues = await fetchSprintIssues(sprint.id, storyPointsFieldId, {
+  const issues = await fetchSprintIssues(sprint.id, customFields, {
     includeChangelog: true,
     boardColumnMap,
     keepTransitions: true
@@ -620,7 +664,7 @@ async function fetchMyDaySnapshot() {
   return { sprint, user: myself, issues };
 }
 
-const MISSING_BUILD_PAGE = `<!DOCTYPE html><html lang="es"><meta charset="utf-8"><title>Task Vault Local</title>
+const MISSING_BUILD_PAGE = `<!DOCTYPE html><html lang="es"><meta charset="utf-8"><title>WorkDeck</title>
 <body style="font-family:system-ui,sans-serif;max-width:32rem;margin:4rem auto;line-height:1.5;color:#1f2937">
 <h1 style="font-size:1.25rem">Falta compilar la interfaz</h1>
 <p>No se encontró <code>client/dist</code>. Ejecuta en la carpeta del proyecto:</p>
@@ -631,30 +675,17 @@ npm run build</pre>
 
 // Se memoriza la promesa (no el resultado) para que las peticiones simultáneas
 // al arrancar esperen la misma consulta en lugar de recibir null.
-function resolveStoryPointsFieldId() {
-  if (!jiraStoryPointsFieldPromise) {
-    jiraStoryPointsFieldPromise = jiraRequest("/rest/api/3/field")
-      .then((fields) => {
-        const match = (fields || []).find((field) => {
-          if (!field?.id?.startsWith("customfield_")) return false;
-          const name = (field.name || "").toLowerCase();
-          const key = (field.key || "").toLowerCase();
-          return (
-            name === "story points" ||
-            name === "story point estimate" ||
-            key.includes("story.points") ||
-            key.includes("story-point")
-          );
-        });
-        return match?.id || null;
-      })
+function resolveJiraCustomFields() {
+  if (!jiraCustomFieldsPromise) {
+    jiraCustomFieldsPromise = jiraRequest("/rest/api/3/field")
+      .then((fields) => findCustomFieldIds(fields || []))
       .catch(() => {
         // Si Jira falla, se reintenta en la próxima petición.
-        jiraStoryPointsFieldPromise = null;
-        return null;
+        jiraCustomFieldsPromise = null;
+        return { storyPointsFieldId: null, flaggedFieldId: null };
       });
   }
-  return jiraStoryPointsFieldPromise;
+  return jiraCustomFieldsPromise;
 }
 
 async function serveStatic(req, res, pathname) {
@@ -694,7 +725,13 @@ async function serveStatic(req, res, pathname) {
 
 async function handleApi(req, res, pathname, searchParams) {
   if (req.method === "GET" && pathname === "/api/data") {
-    return jsonResponse(res, 200, { ...data, tags: tagsIndex(data) });
+    const now = new Date();
+    return jsonResponse(res, 200, {
+      ...data,
+      reminders: (data.reminders || []).map((item) => reminderView(item, now)),
+      jiraNotes: data.jiraNotes || {},
+      tags: tagsIndex(data)
+    });
   }
 
   if (req.method === "GET" && pathname === "/api/export") {
@@ -726,9 +763,11 @@ async function handleApi(req, res, pathname, searchParams) {
       const reminders = Array.isArray(incoming.reminders)
         ? incoming.reminders.map((item) => normalizeReminder(item))
         : data.reminders;
+      const jiraNotes =
+        incoming.jiraNotes !== undefined ? normalizeJiraNotes(incoming.jiraNotes) : data.jiraNotes;
 
       await createBackup(store.dataPath, store.backupsDir, backupKeep());
-      data = { version: 1, tasks, vault, settings, reminders };
+      data = { version: 1, tasks, vault, settings, reminders, jiraNotes };
       applySettings(settings);
       resetJiraCaches();
       await persistData();
@@ -903,8 +942,8 @@ async function handleApi(req, res, pathname, searchParams) {
       return jsonResponse(res, 400, { error: configError });
     }
     try {
-      const [storyPointsFieldId, myself, boardColumnMap] = await Promise.all([
-        resolveStoryPointsFieldId(),
+      const [customFields, myself, boardColumnMap] = await Promise.all([
+        resolveJiraCustomFields(),
         resolveJiraMyself(),
         resolveBoardColumnMap()
       ]);
@@ -925,7 +964,7 @@ async function handleApi(req, res, pathname, searchParams) {
         return jsonResponse(res, 200, { sprint: null, issues: [], user: myself });
       }
       // Etapa según las columnas del tablero (y lo configurado en Ajustes), para ordenar como en Mi día.
-      const issues = (await fetchSprintIssues(sprint.id, storyPointsFieldId)).map((issue) => ({
+      const issues = (await fetchSprintIssues(sprint.id, customFields)).map((issue) => ({
         ...issue,
         stage: classifyStage(issue.statusId, issue.status, boardColumnMap)
       }));
@@ -957,8 +996,8 @@ async function handleApi(req, res, pathname, searchParams) {
     }
     const generation = jiraCacheGeneration;
     try {
-      const [storyPointsFieldId, myself, boardColumnMap, allSprints] = await Promise.all([
-        resolveStoryPointsFieldId(),
+      const [customFields, myself, boardColumnMap, allSprints] = await Promise.all([
+        resolveJiraCustomFields(),
         resolveJiraMyself(),
         resolveBoardColumnMap(),
         fetchBoardSprints("active,closed")
@@ -978,7 +1017,7 @@ async function handleApi(req, res, pathname, searchParams) {
       const sprintEntries = await Promise.all(
         selectedSprints.map(async (sprint) => ({
           sprint,
-          issues: await fetchSprintIssues(sprint.id, storyPointsFieldId, {
+          issues: await fetchSprintIssues(sprint.id, customFields, {
             includeChangelog: true,
             boardColumnMap
           })
@@ -1002,6 +1041,191 @@ async function handleApi(req, res, pathname, searchParams) {
     }
   }
 
+  const jiraTransitionsMatch = pathname.match(/^\/api\/jira\/issue\/([^/]+)\/transitions$/);
+  if (jiraTransitionsMatch && req.method === "GET") {
+    const configError = getJiraConfigError();
+    if (configError) {
+      return jsonResponse(res, 400, { error: configError });
+    }
+    const issueKey = decodeURIComponent(jiraTransitionsMatch[1]);
+    try {
+      const payload = await jiraRequest(
+        `/rest/api/3/issue/${encodeURIComponent(issueKey)}/transitions?expand=transitions.fields`
+      );
+      return jsonResponse(res, 200, {
+        key: issueKey,
+        transitions: mapJiraTransitions(payload?.transitions || [])
+      });
+    } catch (error) {
+      return jsonResponse(res, 502, { error: error.message });
+    }
+  }
+
+  const jiraTransitionPostMatch = pathname.match(/^\/api\/jira\/issue\/([^/]+)\/transition$/);
+  if (jiraTransitionPostMatch && req.method === "POST") {
+    const configError = getJiraConfigError();
+    if (configError) {
+      return jsonResponse(res, 400, { error: configError });
+    }
+    const issueKey = decodeURIComponent(jiraTransitionPostMatch[1]);
+    let body;
+    try {
+      body = await parseBody(req);
+    } catch (error) {
+      return jsonResponse(res, 400, { error: error.message });
+    }
+    const transitionId = String(body?.transitionId ?? "").trim();
+    if (!transitionId) {
+      return jsonResponse(res, 400, { error: "Falta transitionId" });
+    }
+    try {
+      await jiraRequest(
+        `/rest/api/3/issue/${encodeURIComponent(issueKey)}/transitions`,
+        jiraConfig,
+        {
+          method: "POST",
+          body: { transition: { id: transitionId } }
+        }
+      );
+
+      // Invalida las cachés de sprint/métricas/Mi día para reflejar el nuevo estado al instante.
+      jiraCacheGeneration += 1;
+      jiraMetricsCache = { expiresAt: 0, payload: null };
+      myDayCache = { expiresAt: 0, payload: null };
+
+      const [updatedIssue, boardColumnMap] = await Promise.all([
+        jiraRequest(
+          `/rest/api/3/issue/${encodeURIComponent(issueKey)}?fields=status,updated`
+        ).catch(() => null),
+        resolveBoardColumnMap()
+      ]);
+      const statusName = updatedIssue?.fields?.status?.name || "";
+      const statusId = updatedIssue?.fields?.status?.id || null;
+      return jsonResponse(res, 200, {
+        ok: true,
+        key: issueKey,
+        status: statusName,
+        statusId,
+        stage: statusName ? classifyStage(statusId, statusName, boardColumnMap) : null,
+        updated: updatedIssue?.fields?.updated || new Date().toISOString()
+      });
+    } catch (error) {
+      return jsonResponse(res, 502, { error: error.message });
+    }
+  }
+
+  const jiraCommentMatch = pathname.match(/^\/api\/jira\/issue\/([^/]+)\/comment$/);
+  if (jiraCommentMatch && req.method === "POST") {
+    const configError = getJiraConfigError();
+    if (configError) {
+      return jsonResponse(res, 400, { error: configError });
+    }
+    const issueKey = decodeURIComponent(jiraCommentMatch[1]);
+    let body;
+    try {
+      body = await parseBody(req);
+    } catch (error) {
+      return jsonResponse(res, 400, { error: error.message });
+    }
+    const text = String(body?.body ?? "").trim();
+    if (!text) {
+      return jsonResponse(res, 400, { error: "El comentario no puede estar vacío" });
+    }
+    if (text.length > 10000) {
+      return jsonResponse(res, 400, { error: "El comentario es demasiado largo" });
+    }
+    try {
+      const created = await jiraRequest(
+        `/rest/api/3/issue/${encodeURIComponent(issueKey)}/comment`,
+        jiraConfig,
+        {
+          method: "POST",
+          body: { body: textToAdf(text) }
+        }
+      );
+      return jsonResponse(res, 201, {
+        id: created?.id || `local-${Date.now()}`,
+        author: created?.author?.displayName || jiraMyselfCache?.displayName || "Tú",
+        created: created?.created || new Date().toISOString(),
+        body: created?.body || textToAdf(text)
+      });
+    } catch (error) {
+      return jsonResponse(res, 502, { error: error.message });
+    }
+  }
+
+  const jiraFlagMatch = pathname.match(/^\/api\/jira\/issue\/([^/]+)\/flag$/);
+  if (jiraFlagMatch && req.method === "POST") {
+    const configError = getJiraConfigError();
+    if (configError) {
+      return jsonResponse(res, 400, { error: configError });
+    }
+    const issueKey = decodeURIComponent(jiraFlagMatch[1]);
+    let body;
+    try {
+      body = await parseBody(req);
+    } catch (error) {
+      return jsonResponse(res, 400, { error: error.message });
+    }
+    const flagged = Boolean(body?.flagged);
+    const reason = String(body?.reason ?? "").trim().slice(0, 4000);
+    try {
+      const { flaggedFieldId } = await resolveJiraCustomFields();
+      if (!flaggedFieldId) {
+        return jsonResponse(res, 400, {
+          error: "Tu instancia de Jira no expone el campo personalizado «Flagged» (Impedimento)."
+        });
+      }
+      await jiraRequest(
+        `/rest/api/3/issue/${encodeURIComponent(issueKey)}`,
+        jiraConfig,
+        {
+          method: "PUT",
+          body: {
+            fields: {
+              [flaggedFieldId]: flagged ? [{ value: "Impediment" }] : []
+            }
+          }
+        }
+      );
+
+      let comment = null;
+      if (reason) {
+        const prefix = flagged ? "🚩 Impedimento:" : "✅ Impedimento resuelto:";
+        const created = await jiraRequest(
+          `/rest/api/3/issue/${encodeURIComponent(issueKey)}/comment`,
+          jiraConfig,
+          {
+            method: "POST",
+            body: { body: textToAdf(`${prefix} ${reason}`) }
+          }
+        ).catch(() => null);
+        if (created) {
+          comment = {
+            id: created.id || `local-${Date.now()}`,
+            author: created.author?.displayName || jiraMyselfCache?.displayName || "Tú",
+            created: created.created || new Date().toISOString(),
+            body: created.body || textToAdf(`${prefix} ${reason}`)
+          };
+        }
+      }
+
+      jiraCacheGeneration += 1;
+      jiraMetricsCache = { expiresAt: 0, payload: null };
+      myDayCache = { expiresAt: 0, payload: null };
+
+      return jsonResponse(res, 200, {
+        ok: true,
+        key: issueKey,
+        flagged,
+        comment,
+        updated: new Date().toISOString()
+      });
+    } catch (error) {
+      return jsonResponse(res, 502, { error: error.message });
+    }
+  }
+
   const jiraIssueMatch = pathname.match(/^\/api\/jira\/issue\/([^/]+)$/);
   if (jiraIssueMatch && req.method === "GET") {
     const configError = getJiraConfigError();
@@ -1010,7 +1234,7 @@ async function handleApi(req, res, pathname, searchParams) {
     }
     const issueKey = decodeURIComponent(jiraIssueMatch[1]);
     try {
-      const storyPointsFieldId = await resolveStoryPointsFieldId();
+      const { storyPointsFieldId, flaggedFieldId } = await resolveJiraCustomFields();
       const detailFields = [
         "summary",
         "status",
@@ -1021,7 +1245,8 @@ async function handleApi(req, res, pathname, searchParams) {
         "comment",
         "updated",
         "labels",
-        storyPointsFieldId
+        storyPointsFieldId,
+        flaggedFieldId
       ]
         .filter(Boolean)
         .join(",");
@@ -1037,8 +1262,10 @@ async function handleApi(req, res, pathname, searchParams) {
         status: fields.status?.name || "",
         issueType: fields.issuetype?.name || "",
         assignee: fields.assignee?.displayName || "Sin asignar",
+        assigneeAccountId: fields.assignee?.accountId || null,
         priority: fields.priority?.name || "",
         storyPoints: storyPointsFieldId ? fields[storyPointsFieldId] ?? null : null,
+        flagged: flaggedFieldId ? isFlaggedFieldValue(fields[flaggedFieldId]) : false,
         browseUrl: getJiraBrowseUrl(issue.key),
         labels: fields.labels || [],
         updated: fields.updated || null,
@@ -1111,7 +1338,7 @@ async function handleApi(req, res, pathname, searchParams) {
     const item = notificationCenter.add({
       type: "test",
       title: "Notificación de prueba",
-      body: "Si ves esto, los avisos de Task Vault funcionan."
+      body: "Si ves esto, los avisos de WorkDeck funcionan."
     });
     await notificationCenter.save();
     sseSend("notification", { notification: item, alert: body.channel !== "native" });
@@ -1208,6 +1435,33 @@ async function handleApi(req, res, pathname, searchParams) {
         return jsonResponse(res, 400, { error: error.message });
       }
     }
+  }
+
+  const jiraNoteMatch = pathname.match(/^\/api\/jira-notes\/([^/]+)$/);
+  if (jiraNoteMatch && req.method === "PUT") {
+    const issueKey = normalizeJiraIssueKey(decodeURIComponent(jiraNoteMatch[1]));
+    if (!issueKey) {
+      return jsonResponse(res, 400, { error: "Clave de historia Jira inválida" });
+    }
+    let body;
+    try {
+      body = await parseBody(req);
+    } catch (error) {
+      return jsonResponse(res, 400, { error: error.message });
+    }
+    const content = String(body?.content ?? "").slice(0, 10000);
+    if (!data.jiraNotes || typeof data.jiraNotes !== "object") {
+      data.jiraNotes = {};
+    }
+    if (!content.trim()) {
+      delete data.jiraNotes[issueKey];
+      await persistData();
+      return jsonResponse(res, 200, { key: issueKey, note: null });
+    }
+    const note = { content, updatedAt: new Date().toISOString() };
+    data.jiraNotes[issueKey] = note;
+    await persistData();
+    return jsonResponse(res, 200, { key: issueKey, note });
   }
 
   const taskMatch = pathname.match(/^\/api\/tasks(?:\/([^/]+))?$/);
@@ -1319,6 +1573,7 @@ async function startServer() {
     data.settings = normalizeSettings({});
   }
   data.reminders = normalizeStoredReminders(data.reminders);
+  data.jiraNotes = normalizeJiraNotes(data.jiraNotes);
   applySettings(data.settings);
   await createBackup(store.dataPath, store.backupsDir, backupKeep());
   if (migrateLegacyBoard) {
@@ -1347,7 +1602,7 @@ async function startServer() {
     if (error.code === "EADDRINUSE") {
       // Ya hay una instancia corriendo (p. ej. la que arranca con el sistema): solo se abre la app.
       const address = `http://${HOST}:${PORT}`;
-      console.log(`Task Vault ya está corriendo en ${address}`);
+      console.log(`WorkDeck ya está corriendo en ${address}`);
       if (!process.env.NO_OPEN) openBrowser(address);
       process.exitCode = 0;
       return;
@@ -1358,7 +1613,7 @@ async function startServer() {
 
   server.listen(PORT, HOST, () => {
     const address = `http://${HOST}:${PORT}`;
-    console.log(`Local Task Vault running at ${address}`);
+    console.log(`WorkDeck running at ${address}`);
     startScheduler();
     if (!process.env.NO_OPEN) {
       openBrowser(address);

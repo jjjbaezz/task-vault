@@ -11,11 +11,16 @@ import type {
   JiraConnectionInfo,
   JiraConnectionInput,
   JiraBoardSearchResult,
+  JiraComment,
   JiraConnectionTestResult,
+  JiraFlagResult,
   JiraIssue,
   JiraIssueDetail,
   JiraMetricsPayload,
+  JiraPrivateNote,
   JiraSprint,
+  JiraTransition,
+  JiraTransitionResult,
   JiraUser,
   LocalDataResponse,
   MyDayResponse,
@@ -76,6 +81,35 @@ export const api = {
 
   getJiraIssue: (key: string) =>
     request<JiraIssueDetail>(`/api/jira/issue/${encodeURIComponent(key)}`),
+
+  getJiraIssueTransitions: (key: string) =>
+    request<{ key: string; transitions: JiraTransition[] }>(
+      `/api/jira/issue/${encodeURIComponent(key)}/transitions`
+    ),
+
+  transitionJiraIssue: (key: string, transitionId: string) =>
+    request<JiraTransitionResult>(
+      `/api/jira/issue/${encodeURIComponent(key)}/transition`,
+      { method: "POST", body: JSON.stringify({ transitionId }) }
+    ),
+
+  addJiraComment: (key: string, body: string) =>
+    request<JiraComment>(
+      `/api/jira/issue/${encodeURIComponent(key)}/comment`,
+      { method: "POST", body: JSON.stringify({ body }) }
+    ),
+
+  setJiraIssueFlag: (key: string, flagged: boolean, reason?: string) =>
+    request<JiraFlagResult>(
+      `/api/jira/issue/${encodeURIComponent(key)}/flag`,
+      { method: "POST", body: JSON.stringify({ flagged, reason: reason || "" }) }
+    ),
+
+  saveJiraPrivateNote: (key: string, content: string) =>
+    request<{ key: string; note: JiraPrivateNote | null }>(
+      `/api/jira-notes/${encodeURIComponent(key)}`,
+      { method: "PUT", body: JSON.stringify({ content }) }
+    ),
 
   getJiraMetrics: (refresh = false) =>
     request<JiraMetricsPayload>(refresh ? "/api/jira/metrics?refresh=1" : "/api/jira/metrics"),

@@ -105,7 +105,7 @@ export function NotificationSettingsSection({
       const result = await api.setAutostart(enabled);
       setStatus((prev) => (prev ? { ...prev, autostart: result } : prev));
       onNotify(
-        enabled ? "Task Vault arrancará al iniciar sesión en el equipo" : "Ya no arrancará con el sistema",
+        enabled ? "WorkDeck arrancará al iniciar sesión en el equipo" : "Ya no arrancará con el sistema",
         "success"
       );
     } catch (err) {

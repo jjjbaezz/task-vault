@@ -237,3 +237,17 @@ test("autostart launchers quote paths with spaces for each platform", () => {
   assert.match(autostartPath({ platform: "darwin", home: "/Users/yo" }), /LaunchAgents[\\/]com\.taskvault\.local\.plist$/);
   assert.match(autostartPath({ platform: "win32", appData: "C:\\AppData" }), /Startup[\\/]Task Vault Local\.vbs$/);
 });
+
+test("normalizeReminder preserves optional jiraIssueKey normalized in uppercase", () => {
+  const created = normalizeReminder({
+    title: "Seguimiento · VD-99",
+    date: "2026-12-15",
+    time: "09:00",
+    days: [],
+    jiraIssueKey: " vd-99 "
+  });
+  assert.equal(created.jiraIssueKey, "VD-99");
+
+  const updated = normalizeReminder({ title: "Seguimiento actualizado" }, created);
+  assert.equal(updated.jiraIssueKey, "VD-99");
+});

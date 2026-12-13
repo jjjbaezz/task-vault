@@ -203,3 +203,21 @@ test("'Progress Done' columns count as QA, not Done, unless overridden", () => {
     setColumnStageOverrides({});
   }
 });
+
+test("quickTransitionStatus is stored and preserved per board", () => {
+  const saved = normalizeSettings({
+    jira: {
+      activeBoardId: "10",
+      boards: [
+        { id: "10", name: "Equipo A", quickTransitionStatus: "  Progress Done  " },
+        { id: "20", name: "Equipo B" }
+      ]
+    }
+  });
+  assert.equal(saved.jira.boards[0].quickTransitionStatus, "Progress Done");
+  assert.equal(saved.jira.boards[1].quickTransitionStatus, "");
+
+  // Un guardado parcial sin boards conserva quickTransitionStatus
+  const next = normalizeSettings({ general: { defaultView: "jira:sprint" } }, saved);
+  assert.equal(next.jira.boards[0].quickTransitionStatus, "Progress Done");
+});

@@ -39,5 +39,9 @@ Recomendación: empezar por 1 y 3.
 5. Panel "Mi equipo" para TL (Workload Distribution, Scope Change, Bug Resolution Time, Blocked Issues Rate, Issue Aging completo) + paquete automático para la retro (carry-over, devoluciones, bloqueos con duración).
 6. Recursos en contexto: al abrir una historia de cierto componente, mostrar los pasos y comandos relacionados.
 
+Ideas con IA (proveedor enchufable opcional: CLI local / Ollama / API):
+7. «Pre-vuelo» de historia antes de empezar: botón "Analizar historia" que lee descripción, criterios de aceptación y comentarios para generar resumen ejecutivo en 3 líneas, ambigüedades/preguntas para el PO y checklist técnico + casos borde de QA (guardable con 1 clic en Notas privadas).
+8. Paleta de comandos (⌘K) en lenguaje natural: escribir acciones como "Recuérdame el jueves a las 10 preguntarle a Carlos por VD-245" (crea el recordatorio vinculado a la historia) o buscar recursos por intención sin recordar el título exacto.
+
 Debilidades a resolver: solo lee de Jira; es de una sola persona; instalarla cuesta (Node + terminal); las métricas dependen de los nombres de columnas.
 Pitch: "Tu copiloto del sprint. Abres la app a las 9 y en 30 segundos sabes qué te devolvieron, qué está trabado, qué decir en el daily y tus pendientes fuera de Jira. Sin pedir permisos a nadie, y tus datos no salen de tu computadora."

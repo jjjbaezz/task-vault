@@ -52,7 +52,7 @@ export function CopyActions({
   };
 
   return (
-    <span className={cn("inline-flex items-center gap-1", className)}>
+    <span data-no-swipe className={cn("inline-flex items-center gap-1", className)}>
       {OPTIONS.map((option) => {
         const done = copied === option.kind;
         return (

@@ -27,7 +27,13 @@ import {
   YAxis
 } from "recharts";
 import type { JiraAnalyzedIssue, JiraIssue, JiraMetricsPayload, JiraSprint } from "../types";
-import { cn, daysRemaining, getInitials } from "../lib/utils";
+import {
+  businessMsBetween,
+  cn,
+  daysRemaining,
+  formatSprintDaysTooltip,
+  getInitials
+} from "../lib/utils";
 import { InfoPopover } from "./InfoPopover";
 import { OverlayDropdown, type DropdownOption } from "./OverlayDropdown";
 
@@ -70,7 +76,11 @@ function sprintTimeElapsedPct(sprint: JiraSprint | undefined): number | null {
   const end = Date.parse(sprint.endDate);
   if (Number.isNaN(start) || Number.isNaN(end) || end <= start) return null;
   const now = Date.now();
-  const ratio = (now - start) / (end - start);
+  const totalBusiness = businessMsBetween(start, end);
+  const ratio =
+    totalBusiness > 0
+      ? businessMsBetween(start, Math.min(now, end)) / totalBusiness
+      : (now - start) / (end - start);
   return Math.max(0, Math.min(100, Math.round(ratio * 100)));
 }
 
@@ -485,9 +495,9 @@ export function MetricsDashboard({
                       que se agregaron después de empezar.
                     </p>
                     <p className="mt-1.5">
-                      <strong className="text-[var(--text)]">La marca vertical</strong> de la barra es el tiempo que ya
-                      pasó del sprint (solo en el sprint activo). Si la barra va por detrás de la marca, vas más lento de lo
-                      necesario para terminar a tiempo.
+                      <strong className="text-[var(--text)]">La marca vertical</strong> de la barra es el tiempo hábil
+                      (lun–vie) que ya pasó del sprint (solo en el sprint activo). Si la barra va por detrás de la marca,
+                      vas más lento de lo necesario para terminar a tiempo.
                     </p>
                     <p className="mt-1.5">
                       <strong className="text-[var(--text)]">Carry-over:</strong> ítems que ya estaban en el sprint anterior
@@ -520,7 +530,7 @@ export function MetricsDashboard({
                   <div
                     className="absolute -top-0.5 h-3 w-0.5 rounded-full bg-amber-400"
                     style={{ left: `${elapsedPct}%` }}
-                    title={`Tiempo transcurrido del sprint: ${elapsedPct}%`}
+                    title={`Tiempo transcurrido del sprint: ${elapsedPct}% (días hábiles)`}
                   />
                 )}
               </div>
@@ -531,9 +541,12 @@ export function MetricsDashboard({
                     : `${currentSummary.completedCount}/${currentSummary.totalCount} ítems`}
                 </span>
                 {activeEntry?.sprint.state === "active" && remainingDays !== null ? (
-                  <span className="inline-flex items-center gap-1 font-medium text-[var(--text-secondary)]">
+                  <span
+                    className="inline-flex items-center gap-1 font-medium text-[var(--text-secondary)]"
+                    title={formatSprintDaysTooltip(activeEntry.sprint.endDate)}
+                  >
                     <CalendarClock className="h-3 w-3" />
-                    {remainingDays}d restantes
+                    {remainingDays}d hábiles
                   </span>
                 ) : currentSummary.carryOverCount > 0 ? (
                   <span className="font-medium text-amber-500">

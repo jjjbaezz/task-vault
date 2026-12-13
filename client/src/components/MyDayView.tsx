@@ -1,13 +1,15 @@
-import { useMemo, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import {
   AlertTriangle,
   ArrowRight,
   Ban,
+  Bell,
   BookOpen,
   CalendarClock,
   CheckCircle2,
   ClipboardCopy,
   ExternalLink,
+  Flag,
   History,
   Hourglass,
   ListChecks,
@@ -17,21 +19,34 @@ import {
   RotateCcw,
   Settings,
   Star,
+  StickyNote,
   Target,
   Zap
 } from "lucide-react";
 import type {
   JiraAnalyzedIssue,
+  JiraPrivateNote,
   MyDayAttentionItem,
   MyDayResponse,
+  Reminder,
   StandupItem,
   Task,
   TaskStatus,
   ToastItem,
   VaultEntry
 } from "../types";
-import { cn, sortTasks, todayString, VAULT_TYPE_LABELS } from "../lib/utils";
+import {
+  cn,
+  DEFAULT_QUICK_TRANSITION_STATUS,
+  formatSprintDaysTooltip,
+  getJiraTypeCategory,
+  normalizeStatusLabel,
+  sortTasks,
+  todayString,
+  VAULT_TYPE_LABELS
+} from "../lib/utils";
 import { SwipeTaskCard } from "./SwipeTaskCard";
+import { SwipeToTransition } from "./SwipeToTransition";
 
 interface MyDayViewProps {
   myDay: MyDayResponse | null;
@@ -39,6 +54,8 @@ interface MyDayViewProps {
   error: string | null;
   tasks: Task[];
   vault: VaultEntry[];
+  jiraNotes?: Record<string, JiraPrivateNote>;
+  reminders?: Reminder[];
   selectedTaskId: string | null;
   onRefresh: () => void;
   onSelectTask: (task: Task) => void;
@@ -46,6 +63,8 @@ interface MyDayViewProps {
   onDeleteTask: (task: Task) => void;
   onNewTask: () => void;
   onInspectIssue: (issue: JiraAnalyzedIssue) => void;
+  onQuickTransitionIssue?: (issue: JiraAnalyzedIssue) => void;
+  quickTransitionStatus?: string;
   onOpenVault: (entry: VaultEntry) => void;
   onUseVault: (entry: VaultEntry) => void;
   onShowAllToday: () => void;
@@ -320,6 +339,8 @@ export function MyDayView({
   error,
   tasks,
   vault,
+  jiraNotes = {},
+  reminders = [],
   selectedTaskId,
   onRefresh,
   onSelectTask,
@@ -327,6 +348,8 @@ export function MyDayView({
   onDeleteTask,
   onNewTask,
   onInspectIssue,
+  onQuickTransitionIssue,
+  quickTransitionStatus = DEFAULT_QUICK_TRANSITION_STATUS,
   onOpenVault,
   onUseVault,
   onShowAllToday,
@@ -337,6 +360,48 @@ export function MyDayView({
   const today = todayString();
   const jira = myDay?.jira || null;
   const firstLoad = loading && !myDay;
+
+  const [sprintFilter, setSprintFilter] = useState<"all" | "stories">(() => {
+    try {
+      return localStorage.getItem("task-vault-myday-sprint-filter") === "stories" ? "stories" : "all";
+    } catch {
+      return "all";
+    }
+  });
+
+  const handleSprintFilterChange = (next: "all" | "stories") => {
+    setSprintFilter(next);
+    try {
+      localStorage.setItem("task-vault-myday-sprint-filter", next);
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const storiesOnly = sprintFilter === "stories";
+  const sprintOpenIssues = useMemo(() => {
+    if (!jira) return [];
+    if (!storiesOnly) return jira.openIssues;
+    return jira.openIssues.filter((issue) => getJiraTypeCategory(issue.issueType) === "story");
+  }, [jira, storiesOnly]);
+
+  const sprintStageCounts = useMemo(() => {
+    if (!jira?.stageCounts) return null;
+    if (!storiesOnly) return jira.stageCounts;
+    const counts = { todo: 0, dev: 0, blocked: 0, qa: 0 };
+    for (const issue of sprintOpenIssues) {
+      if (issue.stage === "todo" || issue.stage === "dev" || issue.stage === "blocked" || issue.stage === "qa") {
+        counts[issue.stage] += 1;
+      }
+    }
+    return counts;
+  }, [jira?.stageCounts, sprintOpenIssues, storiesOnly]);
+
+  const sprintProgress = jira
+    ? storiesOnly
+      ? (jira.storiesProgress ?? jira.progress)
+      : jira.progress
+    : null;
 
   const todayTasks = useMemo(
     () => sortTasks(tasks.filter((task) => isTaskForToday(task, today))),
@@ -400,10 +465,13 @@ export function MyDayView({
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {jira?.sprint && (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+            <span
+              className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400"
+              title={jira.sprint.daysLeft !== null ? formatSprintDaysTooltip(jira.sprint.endDate) : undefined}
+            >
               <Zap className="h-3.5 w-3.5" />
               {jira.sprint.name}
-              {jira.sprint.daysLeft !== null && ` · ${jira.sprint.daysLeft}d restantes`}
+              {jira.sprint.daysLeft !== null && ` · ${jira.sprint.daysLeft}d hábiles`}
             </span>
           )}
           <button
@@ -557,20 +625,26 @@ export function MyDayView({
                   Aquí aparecen tus tareas atrasadas, las de hoy, las urgentes sin fecha y las que tienes en curso.
                 </EmptyNote>
               ) : (
-                <div className="grid grid-cols-1 gap-2">
-                  {todayTasks.slice(0, MAX_TODAY_TASKS).map((task) => (
-                    <SwipeTaskCard
-                      key={task.id}
-                      task={task}
-                      active={selectedTaskId === task.id}
-                      onSelect={() => onSelectTask(task)}
-                      onChangeStatus={onChangeTaskStatus}
-                      onDelete={onDeleteTask}
-                    />
-                  ))}
+                <div className="flex flex-col gap-2.5">
+                  {/* Altura máxima con scroll interno alineada con Mi sprint */}
+                  <div
+                    aria-label="Tus tareas para hoy"
+                    className="-mr-1.5 grid max-h-[26.5rem] grid-cols-1 gap-2 overflow-y-auto pr-1.5 [scrollbar-gutter:stable]"
+                  >
+                    {todayTasks.map((task) => (
+                      <SwipeTaskCard
+                        key={task.id}
+                        task={task}
+                        active={selectedTaskId === task.id}
+                        onSelect={() => onSelectTask(task)}
+                        onChangeStatus={onChangeTaskStatus}
+                        onDelete={onDeleteTask}
+                      />
+                    ))}
+                  </div>
                   {todayTasks.length > MAX_TODAY_TASKS && (
-                    <button type="button" onClick={onShowAllToday} className={cn(linkButton, "justify-self-start")}>
-                      Ver las {todayTasks.length} tareas
+                    <button type="button" onClick={onShowAllToday} className={cn(linkButton, "self-start")}>
+                      Ver todas en Mis tareas ({todayTasks.length})
                       <ArrowRight className="h-3.5 w-3.5" />
                     </button>
                   )}
@@ -582,7 +656,43 @@ export function MyDayView({
             <Panel
               icon={<Target className="h-4 w-4" />}
               title="Mi sprint"
-              count={jira?.openIssues.length ?? undefined}
+              count={jira?.sprint ? sprintOpenIssues.length : undefined}
+              action={
+                jira?.sprint ? (
+                  <div
+                    role="group"
+                    aria-label="Filtrar ítems del sprint"
+                    className="inline-flex rounded-lg border border-[var(--line)] bg-[var(--panel-soft)] p-0.5 text-[11px]"
+                  >
+                    <button
+                      type="button"
+                      aria-pressed={!storiesOnly}
+                      onClick={() => handleSprintFilterChange("all")}
+                      className={cn(
+                        "rounded-md px-2 py-0.5 font-semibold transition",
+                        !storiesOnly
+                          ? "bg-[var(--primary)] text-white"
+                          : "text-[var(--muted)] hover:text-[var(--text)]"
+                      )}
+                    >
+                      Todo
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={storiesOnly}
+                      onClick={() => handleSprintFilterChange("stories")}
+                      className={cn(
+                        "rounded-md px-2 py-0.5 font-semibold transition",
+                        storiesOnly
+                          ? "bg-[var(--primary)] text-white"
+                          : "text-[var(--muted)] hover:text-[var(--text)]"
+                      )}
+                    >
+                      Solo historias
+                    </button>
+                  </div>
+                ) : undefined
+              }
             >
               {firstLoad ? (
                 <Skeleton rows={3} />
@@ -596,34 +706,35 @@ export function MyDayView({
                 <EmptyNote icon={<Zap className="h-4 w-4 text-amber-500" />} title="Sin datos de Jira">
                   Pulsa Actualizar para intentarlo de nuevo.
                 </EmptyNote>
-              ) : !jira.sprint || !jira.progress || !jira.stageCounts ? (
+              ) : !jira.sprint || !sprintProgress || !sprintStageCounts ? (
                 <EmptyNote icon={<Zap className="h-4 w-4 text-amber-500" />} title="No hay sprint activo" />
               ) : (
                 <div className="grid grid-cols-1 gap-3.5">
                   <div>
                     <div className="flex items-baseline justify-between gap-2">
                       <span className="text-[13px] font-semibold text-[var(--text)]">
-                        {jira.progress.completedPoints} de {jira.progress.totalPoints} SP completados
+                        {sprintProgress.completedPoints} de {sprintProgress.totalPoints} SP completados
                       </span>
                       <span className="text-[13px] font-bold text-[var(--primary)]">
-                        {jira.progress.pointsCompletionRate}%
+                        {sprintProgress.pointsCompletionRate}%
                       </span>
                     </div>
                     <div
                       className="mt-1.5 h-2 overflow-hidden rounded-full bg-[var(--panel-soft)]"
                       role="progressbar"
-                      aria-valuenow={jira.progress.pointsCompletionRate}
+                      aria-valuenow={sprintProgress.pointsCompletionRate}
                       aria-valuemin={0}
                       aria-valuemax={100}
                       aria-label="Avance de tus Story Points en el sprint"
                     >
                       <div
                         className="h-full rounded-full bg-gradient-to-r from-[var(--primary)] to-indigo-500 transition-all"
-                        style={{ width: `${Math.min(100, jira.progress.pointsCompletionRate)}%` }}
+                        style={{ width: `${Math.min(100, sprintProgress.pointsCompletionRate)}%` }}
                       />
                     </div>
                     <div className="mt-1.5 text-xs text-[var(--muted)]">
-                      {jira.progress.completedCount} de {jira.progress.totalCount} historias terminadas
+                      {sprintProgress.completedCount} de {sprintProgress.totalCount}{" "}
+                      {storiesOnly ? "historias terminadas" : "ítems terminados"}
                     </div>
                   </div>
 
@@ -636,52 +747,124 @@ export function MyDayView({
                           STAGE_META[stage].className
                         )}
                       >
-                        {STAGE_META[stage].label} · {jira.stageCounts![stage]}
+                        {STAGE_META[stage].label} · {sprintStageCounts[stage]}
                       </span>
                     ))}
                   </div>
 
-                  {jira.openIssues.length === 0 ? (
-                    <EmptyNote
-                      icon={<CheckCircle2 className="h-4 w-4 text-emerald-500" />}
-                      title="Todas tus historias están terminadas"
-                    />
+                  {sprintOpenIssues.length === 0 ? (
+                    storiesOnly && sprintProgress.totalCount === 0 ? (
+                      <EmptyNote
+                        icon={<CheckCircle2 className="h-4 w-4 text-emerald-500" />}
+                        title="No tienes historias en este sprint"
+                      >
+                        {jira.openIssues.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => handleSprintFilterChange("all")}
+                            className={linkButton}
+                          >
+                            Ver todos los ítems ({jira.openIssues.length})
+                          </button>
+                        )}
+                      </EmptyNote>
+                    ) : (
+                      <EmptyNote
+                        icon={<CheckCircle2 className="h-4 w-4 text-emerald-500" />}
+                        title={
+                          storiesOnly
+                            ? "Todas tus historias están terminadas"
+                            : "Todos tus ítems del sprint están terminados"
+                        }
+                      />
+                    )
                   ) : (
                     // Altura máxima con scroll interno: con muchas historias el panel no empuja el resto de la vista.
                     <ul
-                      aria-label="Tus historias abiertas del sprint"
+                      aria-label={storiesOnly ? "Tus historias abiertas del sprint" : "Tus ítems abiertos del sprint"}
                       className="-mr-1.5 grid max-h-[22rem] grid-cols-1 gap-1 overflow-y-auto pr-1.5 [scrollbar-gutter:stable]"
                     >
-                      {jira.openIssues.map((issue) => (
-                        <li key={issue.key}>
-                          <button
-                            type="button"
-                            title={`${issue.key} · ${issue.summary}`}
-                            onClick={() => onInspectIssue(issue)}
-                            className="flex w-full items-center gap-2.5 rounded-lg border border-transparent px-2.5 py-2 text-left transition hover:border-[var(--line)] hover:bg-[var(--card-hover)]"
-                          >
-                            <span className="w-[74px] shrink-0 font-mono text-[11px] font-bold text-[var(--primary)]">
-                              {issue.key}
-                            </span>
-                            <span className="min-w-0 flex-1 truncate text-[13px] text-[var(--text)]">
-                              {issue.summary}
-                            </span>
-                            <span
-                              title={issue.status}
-                              className={cn(
-                                "w-[9.5rem] shrink-0 truncate rounded-md border px-1.5 py-0.5 text-center text-[10px] font-bold uppercase tracking-wide max-sm:hidden",
-                                (STAGE_META[issue.stage] || STAGE_META.todo).className
-                              )}
+                      {sprintOpenIssues.map((issue) => {
+                        const alreadyTarget =
+                          normalizeStatusLabel(issue.status) ===
+                          normalizeStatusLabel(quickTransitionStatus);
+                        const privateNote = jiraNotes[issue.key]?.content?.trim() || "";
+                        const hasReminder = reminders.some(
+                          (item) => item.enabled && item.jiraIssueKey === issue.key
+                        );
+                        return (
+                          <li key={issue.key}>
+                            <SwipeToTransition
+                              compact
+                              targetLabel={quickTransitionStatus}
+                              disabled={!onQuickTransitionIssue || alreadyTarget}
+                              onTrigger={() => onQuickTransitionIssue?.(issue)}
                             >
-                              {issue.status}
-                            </span>
-                            <span className="w-10 shrink-0 text-right text-[11px] font-semibold text-[var(--muted)]">
-                              {issue.storyPoints ?? "—"} SP
-                            </span>
-                          </button>
-                        </li>
-                      ))}
+                              <button
+                                type="button"
+                                title={
+                                  alreadyTarget
+                                    ? `${issue.key} · ${issue.summary}`
+                                    : `${issue.key} · ${issue.summary} (arrastra a la derecha para pasar a ${quickTransitionStatus})`
+                                }
+                                onClick={() => onInspectIssue(issue)}
+                                className="flex w-full items-center gap-2.5 rounded-lg border border-transparent px-2.5 py-2 text-left transition hover:border-[var(--line)] hover:bg-[var(--card-hover)]"
+                              >
+                                <span className="w-[74px] shrink-0 font-mono text-[11px] font-bold text-[var(--primary)]">
+                                  {issue.key}
+                                </span>
+                                {issue.flagged && (
+                                  <Flag
+                                    aria-label="Con impedimento"
+                                    className="h-3.5 w-3.5 shrink-0 fill-red-500 text-red-500"
+                                  />
+                                )}
+                                <span className="min-w-0 flex-1 truncate text-[13px] text-[var(--text)]">
+                                  {issue.summary}
+                                </span>
+                                {privateNote && (
+                                  <span
+                                    title={`Nota privada: ${privateNote.slice(0, 140)}`}
+                                    className="shrink-0 text-indigo-500"
+                                  >
+                                    <StickyNote className="h-3.5 w-3.5" />
+                                  </span>
+                                )}
+                                {hasReminder && (
+                                  <span
+                                    title="Tiene un seguimiento programado"
+                                    className="shrink-0 text-amber-500"
+                                  >
+                                    <Bell className="h-3.5 w-3.5" />
+                                  </span>
+                                )}
+                                <span
+                                  title={issue.status}
+                                  className={cn(
+                                    "w-[9.5rem] shrink-0 truncate rounded-md border px-1.5 py-0.5 text-center text-[10px] font-bold uppercase tracking-wide max-sm:hidden",
+                                    (STAGE_META[issue.stage] || STAGE_META.todo).className
+                                  )}
+                                >
+                                  {issue.status}
+                                </span>
+                                <span className="w-10 shrink-0 text-right text-[11px] font-semibold text-[var(--muted)]">
+                                  {issue.storyPoints ?? "—"} SP
+                                </span>
+                              </button>
+                            </SwipeToTransition>
+                          </li>
+                        );
+                      })}
                     </ul>
+                  )}
+                  {sprintOpenIssues.length > 0 && onQuickTransitionIssue && (
+                    <p className="text-[11px] text-[var(--muted)]">
+                      Arrastra una fila a la derecha para moverla a{" "}
+                      <strong className="font-semibold text-[var(--text-secondary)]">
+                        {quickTransitionStatus}
+                      </strong>{" "}
+                      (pide confirmación).
+                    </p>
                   )}
                 </div>
               )}

@@ -1,6 +1,52 @@
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
-import type { JiraIssue, Task, TaskPriority, TaskStatus, VaultType } from "../types";
+import type {
+  JiraIssue,
+  JiraTransition,
+  JiraUser,
+  Task,
+  TaskPriority,
+  TaskStatus,
+  VaultType
+} from "../types";
+
+export const DEFAULT_QUICK_TRANSITION_STATUS = "Progress Done";
+
+export function isJiraIssueMine(
+  issue: Pick<JiraIssue, "assignee" | "assigneeAccountId">,
+  user: JiraUser | null | undefined
+): boolean | null {
+  if (!user || (!user.accountId && !user.displayName)) return null;
+  const unassigned = !issue.assignee || issue.assignee === "Sin asignar";
+  if (unassigned && !issue.assigneeAccountId) return false;
+  if (user.accountId && issue.assigneeAccountId) {
+    return issue.assigneeAccountId === user.accountId;
+  }
+  if (user.displayName && issue.assignee) {
+    return issue.assignee.trim().toLowerCase() === user.displayName.trim().toLowerCase();
+  }
+  return false;
+}
+
+export function normalizeStatusLabel(value: string | null | undefined): string {
+  return String(value || "")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, " ");
+}
+
+export function findMatchingTransition(
+  transitions: JiraTransition[],
+  targetStatus: string
+): JiraTransition | null {
+  const target = normalizeStatusLabel(targetStatus);
+  if (!target) return null;
+  return (
+    transitions.find((item) => normalizeStatusLabel(item.toStatus) === target) ||
+    transitions.find((item) => normalizeStatusLabel(item.name) === target) ||
+    null
+  );
+}
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -72,12 +118,48 @@ export function formatShortDate(value: string | null | undefined): string {
   });
 }
 
-export function daysRemaining(endDate: string | null | undefined): number | null {
+export function businessMsBetween(startMs: number, endMs: number): number {
+  if (endMs <= startMs) return 0;
+  let total = 0;
+  let cursor = new Date(startMs);
+  cursor.setHours(0, 0, 0, 0);
+
+  while (cursor.getTime() < endMs) {
+    const dayStart = cursor.getTime();
+    const next = new Date(cursor.getFullYear(), cursor.getMonth(), cursor.getDate() + 1);
+    const dayEnd = next.getTime();
+    const dow = cursor.getDay();
+    if (dow !== 0 && dow !== 6) {
+      const segStart = Math.max(startMs, dayStart);
+      const segEnd = Math.min(endMs, dayEnd);
+      if (segEnd > segStart) total += segEnd - segStart;
+    }
+    cursor = next;
+  }
+  return total;
+}
+
+export function daysRemaining(
+  endDate: string | null | undefined,
+  nowMs = Date.now()
+): number | null {
   if (!endDate) return null;
   const target = new Date(endDate).getTime();
   if (Number.isNaN(target)) return null;
-  const diff = target - Date.now();
-  return Math.max(0, Math.ceil(diff / (1000 * 60 * 60 * 24)));
+  const businessMs = businessMsBetween(nowMs, target);
+  return Math.max(0, Math.ceil(businessMs / (1000 * 60 * 60 * 24)));
+}
+
+export function formatSprintDaysTooltip(endDate: string | null | undefined): string {
+  if (!endDate) return "Días hábiles restantes (lun–vie)";
+  const parsed = new Date(endDate);
+  if (Number.isNaN(parsed.getTime())) return "Días hábiles restantes (lun–vie)";
+  const dateLabel = parsed.toLocaleDateString("es-ES", {
+    weekday: "short",
+    day: "2-digit",
+    month: "short"
+  });
+  return `Días hábiles restantes (lun–vie) · cierra ${dateLabel}`;
 }
 
 export function getInitials(name: string | null | undefined): string {

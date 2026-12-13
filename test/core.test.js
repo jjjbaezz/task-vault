@@ -5,11 +5,24 @@ const os = require("node:os");
 const path = require("node:path");
 
 const { applyPlaceholders, extractPlaceholders, sortTasks } = require("../lib/core");
-const { createBackup, normalizeTask, normalizeVaultEntry, readData, writeDataAtomic } = require("../lib/store");
+const {
+  createBackup,
+  normalizeJiraIssueKey,
+  normalizeJiraNotes,
+  normalizeTask,
+  normalizeVaultEntry,
+  readData,
+  writeDataAtomic
+} = require("../lib/store");
 const {
   analyzeIssueChangelog,
   buildBoardColumnMap,
-  buildSprintMetricsPayload
+  buildSprintMetricsPayload,
+  findCustomFieldIds,
+  findMatchingTransition,
+  isFlaggedFieldValue,
+  mapJiraTransitions,
+  textToAdf
 } = require("../lib/jira-metrics");
 
 test("sortTasks orders overdue then priority then due date", () => {
@@ -256,4 +269,88 @@ test("el tipo eliminado 'access' se convierte en enlace al normalizar y al leer"
   const data = await readData(file);
   assert.equal(data.vault[0].type, "link");
   await fs.rm(dir, { recursive: true, force: true });
+});
+
+test("mapJiraTransitions extracts required fields without defaults and findMatchingTransition matches target", () => {
+  const transitions = mapJiraTransitions([
+    {
+      id: "31",
+      name: "Ready for QA",
+      to: { id: "1002", name: "Progress Done" },
+      fields: {
+        resolution: { name: "Resolución", required: true, hasDefaultValue: false },
+        assignee: { name: "Responsable", required: true, hasDefaultValue: true },
+        comment: { name: "Comentario", required: false }
+      }
+    },
+    {
+      id: "41",
+      name: "Terminar",
+      to: { id: "1003", name: "Done" }
+    }
+  ]);
+
+  assert.deepEqual(transitions[0], {
+    id: "31",
+    name: "Ready for QA",
+    toStatus: "Progress Done",
+    toStatusId: "1002",
+    requiredFields: ["Resolución"]
+  });
+  assert.equal(findMatchingTransition(transitions, "  progress   done ")?.id, "31");
+  assert.equal(findMatchingTransition(transitions, "terminar")?.id, "41");
+  assert.equal(findMatchingTransition(transitions, "Blocked"), null);
+});
+
+test("findCustomFieldIds, isFlaggedFieldValue and textToAdf handle Jira fields and ADF comments", () => {
+  const fields = [
+    { id: "customfield_10016", name: "Story Points", key: "customfield_10016" },
+    {
+      id: "customfield_10021",
+      name: "Flagged",
+      clauseNames: ["Flagged"],
+      schema: { custom: "com.atlassian.jira.plugin.system.customfieldtypes:multicheckboxes" }
+    }
+  ];
+  assert.deepEqual(findCustomFieldIds(fields), {
+    storyPointsFieldId: "customfield_10016",
+    flaggedFieldId: "customfield_10021"
+  });
+  assert.equal(isFlaggedFieldValue([{ value: "Impediment" }]), true);
+  assert.equal(isFlaggedFieldValue([]), false);
+  assert.equal(isFlaggedFieldValue(null), false);
+
+  const adf = textToAdf("Primera línea\nSegunda línea\n\nSegundo párrafo");
+  assert.deepEqual(adf, {
+    type: "doc",
+    version: 1,
+    content: [
+      {
+        type: "paragraph",
+        content: [
+          { type: "text", text: "Primera línea" },
+          { type: "hardBreak" },
+          { type: "text", text: "Segunda línea" }
+        ]
+      },
+      {
+        type: "paragraph",
+        content: [{ type: "text", text: "Segundo párrafo" }]
+      }
+    ]
+  });
+});
+
+test("normalizeJiraNotes normalizes issue keys, drops blanks and preserves timestamps", () => {
+  assert.equal(normalizeJiraIssueKey(" vd-42 "), "VD-42");
+  assert.equal(normalizeJiraIssueKey("invalid"), null);
+
+  const notes = normalizeJiraNotes({
+    " vd-10 ": { content: "Esperando endpoint de Carlos", updatedAt: "2026-12-10T12:00:00.000Z" },
+    "VD-11": { content: "   " },
+    badkey: { content: "se descarta" }
+  });
+  assert.deepEqual(notes, {
+    "VD-10": { content: "Esperando endpoint de Carlos", updatedAt: "2026-12-10T12:00:00.000Z" }
+  });
 });

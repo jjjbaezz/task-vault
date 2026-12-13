@@ -33,12 +33,19 @@ export interface VaultEntry {
   updatedAt?: string;
 }
 
+export interface JiraPrivateNote {
+  content: string;
+  updatedAt: string;
+}
+
 export interface LocalDataResponse {
   version: number;
   tasks: Task[];
   vault: VaultEntry[];
   tags: string[];
   settings?: AppSettings;
+  reminders?: Reminder[];
+  jiraNotes?: Record<string, JiraPrivateNote>;
 }
 
 export type JiraStage = "todo" | "dev" | "blocked" | "qa" | "done";
@@ -84,6 +91,8 @@ export interface JiraBoardSetting {
   projectKey: string;
   /** nombre de columna en minúsculas → etapa asignada manualmente (propio de cada tablero) */
   columnStages: Record<string, JiraStage>;
+  /** estado destino al deslizar a la derecha (vacío = "Progress Done") */
+  quickTransitionStatus?: string;
 }
 
 /** Tablero encontrado en Jira al buscar. */
@@ -157,6 +166,7 @@ export interface JiraIssue {
   assigneeAccountId?: string | null;
   priority: string;
   storyPoints: number | null;
+  flagged?: boolean;
   updated: string | null;
   browseUrl: string | null;
   /** Etapa según las columnas del tablero: dev, qa, blocked, todo o done. */
@@ -174,6 +184,31 @@ export interface JiraIssueDetail extends JiraIssue {
   labels: string[];
   description: unknown;
   comments: JiraComment[];
+}
+
+export interface JiraTransition {
+  id: string;
+  name: string;
+  toStatus: string;
+  toStatusId: string | null;
+  requiredFields: string[];
+}
+
+export interface JiraTransitionResult {
+  ok: boolean;
+  key: string;
+  status: string;
+  statusId: string | null;
+  stage: string | null;
+  updated: string | null;
+}
+
+export interface JiraFlagResult {
+  ok: boolean;
+  key: string;
+  flagged: boolean;
+  comment: JiraComment | null;
+  updated: string | null;
 }
 
 export interface JiraReturnEvent {
@@ -295,15 +330,18 @@ export interface MyDaySprint extends JiraSprint {
   daysLeft: number | null;
 }
 
+export interface MyDayProgress {
+  totalCount: number;
+  completedCount: number;
+  totalPoints: number;
+  completedPoints: number;
+  pointsCompletionRate: number;
+}
+
 export interface MyDayJira {
   sprint: MyDaySprint | null;
-  progress: {
-    totalCount: number;
-    completedCount: number;
-    totalPoints: number;
-    completedPoints: number;
-    pointsCompletionRate: number;
-  } | null;
+  progress: MyDayProgress | null;
+  storiesProgress?: MyDayProgress | null;
   stageCounts: { todo: number; dev: number; blocked: number; qa: number } | null;
   attention: MyDayAttentionItem[];
   openIssues: JiraAnalyzedIssue[];
@@ -383,13 +421,16 @@ export interface Reminder {
   days: number[];
   date: string | null;
   enabled: boolean;
+  jiraIssueKey?: string | null;
   lastFiredAt: string | null;
   nextAt: string | null;
   createdAt: string;
   updatedAt: string;
 }
 
-export type ReminderInput = Pick<Reminder, "title" | "notes" | "time" | "days" | "date" | "enabled">;
+export type ReminderInput = Pick<Reminder, "title" | "notes" | "time" | "days" | "date" | "enabled"> & {
+  jiraIssueKey?: string | null;
+};
 
 export interface AutostartInfo {
   supported: boolean;

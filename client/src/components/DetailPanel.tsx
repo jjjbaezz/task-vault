@@ -1,11 +1,16 @@
 import { useEffect, useState } from "react";
 import {
+  ArrowRight,
   Copy,
   ExternalLink,
+  Flag,
+  FlagOff,
+  Loader2,
   PanelRight,
   Plus,
   RefreshCw,
   Save,
+  Send,
   Star,
   Trash2,
   X
@@ -13,18 +18,25 @@ import {
 import type {
   JiraIssue,
   JiraIssueDetail,
+  JiraPrivateNote,
+  JiraTransition,
+  Reminder,
+  ReminderInput,
   Task,
   TaskPriority,
   TaskStatus,
   VaultEntry,
   VaultType
 } from "../types";
+import { api } from "../lib/api";
 import {
   adfToHtml,
   cn,
   extractPlaceholders,
+  findMatchingTransition,
   getJiraPrioritySignal,
   getStoryPointsValue,
+  normalizeStatusLabel,
   parseTags,
   PRIORITY_LABELS,
   STATUS_LABELS,
@@ -32,6 +44,7 @@ import {
 } from "../lib/utils";
 import { CopyActions } from "./CopyActions";
 import { DatePicker } from "./DatePicker";
+import { JiraPrivateNotes } from "./JiraPrivateNotes";
 
 interface DetailPanelProps {
   mode: "empty" | "task" | "vault" | "jira";
@@ -48,6 +61,15 @@ interface DetailPanelProps {
   onMarkVaultUsed: (entry: VaultEntry) => Promise<void>;
   onCreateTaskFromJira: (issue: JiraIssue) => Promise<void>;
   onRefreshJiraDetail: (key: string) => Promise<void>;
+  onRequestJiraTransition?: (issue: JiraIssue, transition: JiraTransition) => void;
+  onRequestJiraFlag?: (issue: JiraIssue, flagged: boolean) => void;
+  onAddJiraComment?: (key: string, body: string) => Promise<void>;
+  jiraPrivateNote?: JiraPrivateNote | null;
+  jiraIssueReminders?: Reminder[];
+  onSaveJiraPrivateNote?: (key: string, content: string) => Promise<void>;
+  onCreateJiraReminder?: (payload: ReminderInput) => Promise<void>;
+  onDeleteJiraReminder?: (id: string) => Promise<void>;
+  quickTransitionStatus?: string;
   onNotify: (message: string, variant?: "info" | "success" | "error") => void;
 }
 
@@ -66,6 +88,15 @@ export function DetailPanel({
   onMarkVaultUsed,
   onCreateTaskFromJira,
   onRefreshJiraDetail,
+  onRequestJiraTransition,
+  onRequestJiraFlag,
+  onAddJiraComment,
+  jiraPrivateNote = null,
+  jiraIssueReminders = [],
+  onSaveJiraPrivateNote,
+  onCreateJiraReminder,
+  onDeleteJiraReminder,
+  quickTransitionStatus,
   onNotify
 }: DetailPanelProps) {
   // Task local form state
@@ -95,6 +126,59 @@ export function DetailPanel({
   } | null>(null);
 
   const [saving, setSaving] = useState(false);
+  const [jiraTransitions, setJiraTransitions] = useState<JiraTransition[]>([]);
+  const [jiraTransitionsLoading, setJiraTransitionsLoading] = useState(false);
+  const [commentText, setCommentText] = useState("");
+  const [commentSending, setCommentSending] = useState(false);
+  const [showAllComments, setShowAllComments] = useState(false);
+
+  const currentJiraStatus = jiraDetail?.status || jiraIssue?.status || "";
+  const isJiraFlagged = Boolean(jiraDetail?.flagged ?? jiraIssue?.flagged);
+
+  useEffect(() => {
+    setCommentText("");
+    setShowAllComments(false);
+  }, [jiraIssue?.key]);
+
+  const handleSubmitComment = async (event?: React.FormEvent) => {
+    event?.preventDefault();
+    if (!jiraIssue || !onAddJiraComment || commentSending) return;
+    const text = commentText.trim();
+    if (!text) return;
+    setCommentSending(true);
+    try {
+      await onAddJiraComment(jiraIssue.key, text);
+      setCommentText("");
+    } catch {
+      // El handler del padre muestra la notificación de error
+    } finally {
+      setCommentSending(false);
+    }
+  };
+
+  useEffect(() => {
+    if (mode !== "jira" || !jiraIssue?.key) {
+      setJiraTransitions([]);
+      setJiraTransitionsLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setJiraTransitionsLoading(true);
+    api
+      .getJiraIssueTransitions(jiraIssue.key)
+      .then((res) => {
+        if (!cancelled) setJiraTransitions(res.transitions || []);
+      })
+      .catch(() => {
+        if (!cancelled) setJiraTransitions([]);
+      })
+      .finally(() => {
+        if (!cancelled) setJiraTransitionsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [mode, jiraIssue?.key, currentJiraStatus]);
 
   useEffect(() => {
     if (mode === "task" && task) {
@@ -553,6 +637,12 @@ export function DetailPanel({
                 <span className="rounded-md border border-[var(--primary-border)] bg-[var(--primary-soft)] px-2 py-0.5 font-mono text-xs font-bold text-[var(--primary)]">
                   {jiraIssue.key}
                 </span>
+                {isJiraFlagged && (
+                  <span className="inline-flex items-center gap-1 rounded-md border border-red-500/40 bg-red-500/12 px-2 py-0.5 text-[10.5px] font-bold uppercase tracking-wide text-red-600 dark:text-red-400">
+                    <Flag className="h-3 w-3 fill-current" />
+                    Impedimento
+                  </span>
+                )}
                 <CopyActions issueKey={jiraIssue.key} title={jiraIssue.summary} onCopied={onNotify} />
               </span>
               {(jiraDetail?.browseUrl || jiraIssue.browseUrl) && (
@@ -574,10 +664,62 @@ export function DetailPanel({
 
           <div className="grid grid-cols-2 gap-2">
             <div className="rounded-xl border border-[var(--line)] bg-[var(--panel-soft)] p-2.5">
-              <div className={labelClass}>Estado</div>
-              <div className="mt-1 text-[13px] font-semibold text-[var(--text)]">
-                {jiraIssue.status || "—"}
+              <div className="flex items-center justify-between gap-1">
+                <label htmlFor="jira-detail-status" className={labelClass}>
+                  Estado
+                </label>
+                {jiraTransitionsLoading && (
+                  <Loader2 className="h-3 w-3 animate-spin text-[var(--muted)]" />
+                )}
               </div>
+              {onRequestJiraTransition && jiraTransitions.length > 0 ? (
+                <select
+                  id="jira-detail-status"
+                  value=""
+                  onChange={(event) => {
+                    const chosen = jiraTransitions.find((item) => item.id === event.target.value);
+                    if (chosen) onRequestJiraTransition(jiraIssue, chosen);
+                  }}
+                  className="mt-1 w-full rounded-lg border border-[var(--line-strong)] bg-[var(--panel)] px-2 py-1 text-[12.5px] font-semibold text-[var(--text)] outline-none transition hover:border-[var(--primary)] focus:border-[var(--primary)] focus:ring-2 focus:ring-[var(--primary)]/20"
+                >
+                  <option value="">{currentJiraStatus || "Sin estado"}</option>
+                  {jiraTransitions
+                    .filter(
+                      (item) =>
+                        normalizeStatusLabel(item.toStatus) !== normalizeStatusLabel(currentJiraStatus)
+                    )
+                    .map((item) => (
+                      <option key={item.id} value={item.id}>
+                        → {item.toStatus}
+                      </option>
+                    ))}
+                </select>
+              ) : (
+                <div className="mt-1 text-[13px] font-semibold text-[var(--text)]">
+                  {currentJiraStatus || "—"}
+                </div>
+              )}
+              {(() => {
+                if (!onRequestJiraTransition || !quickTransitionStatus) return null;
+                if (
+                  normalizeStatusLabel(currentJiraStatus) ===
+                  normalizeStatusLabel(quickTransitionStatus)
+                ) {
+                  return null;
+                }
+                const quickMatch = findMatchingTransition(jiraTransitions, quickTransitionStatus);
+                if (!quickMatch) return null;
+                return (
+                  <button
+                    type="button"
+                    onClick={() => onRequestJiraTransition(jiraIssue, quickMatch)}
+                    className="mt-1.5 inline-flex items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 transition hover:bg-emerald-500/20 dark:text-emerald-300"
+                  >
+                    <ArrowRight className="h-3 w-3" />
+                    <span>{quickMatch.toStatus}</span>
+                  </button>
+                );
+              })()}
             </div>
             <div className="rounded-xl border border-[var(--line)] bg-[var(--panel-soft)] p-2.5">
               <div className={labelClass}>Prioridad</div>
@@ -614,6 +756,17 @@ export function DetailPanel({
             </div>
           </div>
 
+          {onSaveJiraPrivateNote && onCreateJiraReminder && onDeleteJiraReminder && (
+            <JiraPrivateNotes
+              issue={jiraIssue}
+              note={jiraPrivateNote}
+              reminders={jiraIssueReminders}
+              onSaveNote={onSaveJiraPrivateNote}
+              onCreateReminder={onCreateJiraReminder}
+              onDeleteReminder={onDeleteJiraReminder}
+            />
+          )}
+
           {jiraDetail?.labels && jiraDetail.labels.length > 0 && (
             <div className="grid gap-1.5">
               <span className={labelClass}>Etiquetas</span>
@@ -642,11 +795,24 @@ export function DetailPanel({
             )}
           </div>
 
-          {jiraDetail?.comments && jiraDetail.comments.length > 0 && (
-            <div className="grid gap-2">
-              <span className={labelClass}>Comentarios ({jiraDetail.comments.length})</span>
+          <div className="grid gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className={labelClass}>
+                Comentarios ({jiraDetail?.comments?.length || 0})
+              </span>
+              {jiraDetail?.comments && jiraDetail.comments.length > 5 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllComments((prev) => !prev)}
+                  className="text-[11px] font-semibold text-[var(--primary)] hover:underline"
+                >
+                  {showAllComments ? "Ver últimos 5" : `Ver todos (${jiraDetail.comments.length})`}
+                </button>
+              )}
+            </div>
+            {jiraDetail?.comments && jiraDetail.comments.length > 0 ? (
               <div className="grid gap-2">
-                {jiraDetail.comments.slice(-5).map((comment) => (
+                {(showAllComments ? jiraDetail.comments : jiraDetail.comments.slice(-5)).map((comment) => (
                   <div
                     key={comment.id}
                     className="rounded-xl border border-[var(--line)] bg-[var(--panel-soft)] p-3 text-xs"
@@ -662,8 +828,51 @@ export function DetailPanel({
                   </div>
                 ))}
               </div>
-            </div>
-          )}
+            ) : !jiraDetailLoading ? (
+              <p className="text-xs text-[var(--muted)]">Todavía no hay comentarios en esta historia.</p>
+            ) : null}
+
+            {onAddJiraComment && (
+              <form onSubmit={handleSubmitComment} className="mt-1 grid gap-2">
+                <textarea
+                  rows={2}
+                  value={commentText}
+                  onChange={(event) => setCommentText(event.target.value)}
+                  onKeyDown={(event) => {
+                    if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+                      event.preventDefault();
+                      void handleSubmitComment();
+                    }
+                  }}
+                  disabled={commentSending}
+                  placeholder="Escribe un comentario para Jira… (⌘/Ctrl + Enter para enviar)"
+                  className={cn(inputClass, "min-h-[68px] resize-y text-xs leading-relaxed")}
+                />
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-[var(--muted)]">
+                    Se publica en Jira a tu nombre
+                  </span>
+                  <button
+                    type="submit"
+                    disabled={commentSending || !commentText.trim()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--primary)] px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:brightness-110 disabled:opacity-45"
+                  >
+                    {commentSending ? (
+                      <>
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        <span>Enviando…</span>
+                      </>
+                    ) : (
+                      <>
+                        <Send className="h-3.5 w-3.5" />
+                        <span>Comentar</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
 
           <div className="mt-1 flex flex-wrap items-center gap-2 border-t border-[var(--line)] pt-3">
             <button
@@ -674,6 +883,30 @@ export function DetailPanel({
               <Plus className="h-3.5 w-3.5" />
               <span>Crear tarea</span>
             </button>
+            {onRequestJiraFlag && (
+              <button
+                type="button"
+                onClick={() => onRequestJiraFlag(jiraIssue, !isJiraFlagged)}
+                className={cn(
+                  "inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition",
+                  isJiraFlagged
+                    ? "border-red-500/40 bg-red-500/12 text-red-600 hover:bg-red-500/20 dark:text-red-400"
+                    : "border-amber-500/40 bg-amber-500/10 text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
+                )}
+              >
+                {isJiraFlagged ? (
+                  <>
+                    <FlagOff className="h-3.5 w-3.5" />
+                    <span>Quitar impedimento</span>
+                  </>
+                ) : (
+                  <>
+                    <Flag className="h-3.5 w-3.5" />
+                    <span>Impedimento</span>
+                  </>
+                )}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onRefreshJiraDetail(jiraIssue.key)}

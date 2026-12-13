@@ -25,7 +25,7 @@ import type {
   ViewKey
 } from "../types";
 import { api } from "../lib/api";
-import { cn } from "../lib/utils";
+import { cn, DEFAULT_QUICK_TRANSITION_STATUS } from "../lib/utils";
 import { JiraBoardsSection } from "./JiraBoardsSection";
 import { NotificationSettingsSection, RemindersSection } from "./NotificationSettings";
 import {
@@ -162,6 +162,18 @@ export function SettingsPanel({
 
   const update = <K extends keyof AppSettings>(section: K, patch: Partial<AppSettings[K]>) => {
     setDraft((prev) => (prev ? { ...prev, [section]: { ...prev[section], ...patch } } : prev));
+  };
+
+  const setQuickTransitionStatus = (status: string) => {
+    setDraft((prev) => {
+      if (!prev) return prev;
+      const boards = prev.jira.boards.map((board) =>
+        board.id === prev.jira.activeBoardId
+          ? { ...board, quickTransitionStatus: status }
+          : board
+      );
+      return { ...prev, jira: { ...prev.jira, boards } };
+    });
   };
 
   // Las asignaciones de columnas son de cada tablero: se editan las del activo.
@@ -498,6 +510,58 @@ export function SettingsPanel({
                     })}
                   </tbody>
                 </table>
+              </div>
+            )}
+
+            {jira.configured && activeDraftBoard && (
+              <div className="mt-4 grid gap-1.5 border-t border-[var(--line)] pt-4 sm:max-w-md">
+                <label htmlFor="quick-transition-status" className={labelClass}>
+                  Estado al arrastrar a la derecha (swipe rápido)
+                </label>
+                {(() => {
+                  const boardStatuses = Array.from(
+                    new Set((columns || []).flatMap((col) => col.statuses).filter(Boolean))
+                  );
+                  const currentValue = activeDraftBoard.quickTransitionStatus || "";
+                  if (boardStatuses.length > 0) {
+                    const hasCurrent =
+                      !currentValue ||
+                      boardStatuses.some((s) => s.toLowerCase() === currentValue.toLowerCase());
+                    return (
+                      <select
+                        id="quick-transition-status"
+                        value={currentValue}
+                        onChange={(e) => setQuickTransitionStatus(e.target.value)}
+                        className={inputClass}
+                      >
+                        <option value="">
+                          Por defecto · {DEFAULT_QUICK_TRANSITION_STATUS}
+                        </option>
+                        {!hasCurrent && (
+                          <option value={currentValue}>{currentValue}</option>
+                        )}
+                        {boardStatuses.map((status) => (
+                          <option key={status} value={status}>
+                            {status}
+                          </option>
+                        ))}
+                      </select>
+                    );
+                  }
+                  return (
+                    <input
+                      id="quick-transition-status"
+                      type="text"
+                      value={currentValue}
+                      onChange={(e) => setQuickTransitionStatus(e.target.value)}
+                      placeholder={DEFAULT_QUICK_TRANSITION_STATUS}
+                      className={inputClass}
+                    />
+                  );
+                })()}
+                <span className={hintClass}>
+                  Al arrastrar una historia a la derecha en Mi día o Sprint se abre una confirmación para pasarla a este estado.
+                </span>
               </div>
             )}
           </Section>

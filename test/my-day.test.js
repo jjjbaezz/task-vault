@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const {
   buildJiraDay,
   buildStandup,
+  businessDaysRemaining,
   isTaskForToday,
   previousWorkdayStart
 } = require("../lib/my-day");
@@ -35,6 +36,26 @@ const MONDAY_9AM = new Date(2026, 11, 7, 9, 0);
 test("previousWorkdayStart skips weekends", () => {
   assert.deepEqual(previousWorkdayStart(TUESDAY_10AM), new Date(2026, 11, 7, 0, 0));
   assert.deepEqual(previousWorkdayStart(MONDAY_9AM), new Date(2026, 11, 4, 0, 0)); // viernes
+});
+
+test("businessDaysRemaining excludes Saturdays and Sundays", () => {
+  const friday10am = new Date(2026, 11, 11, 10, 0); // viernes 11 dic 2026
+  const saturday10am = new Date(2026, 11, 12, 10, 0); // sábado 12 dic 2026
+  const sunday18pm = new Date(2026, 11, 13, 18, 0); // domingo 13 dic 2026
+  const monday10am = new Date(2026, 11, 14, 10, 0); // lunes 14 dic 2026
+  const tuesday17pm = new Date(2026, 11, 15, 17, 0); // martes 15 dic 2026
+
+  // Viernes 10:00 -> lunes 10:00: 14h vie + 10h lun = 24h => 1 día hábil (no 3 calendario)
+  assert.equal(businessDaysRemaining(monday10am.toISOString(), friday10am), 1);
+  // Viernes 10:00 -> martes 17:00: 14h vie + 24h lun + 17h mar = 55h => 3 días hábiles
+  assert.equal(businessDaysRemaining(tuesday17pm.toISOString(), friday10am), 3);
+  // Sábado 10:00 -> martes 17:00: solo lun + mar = 41h => 2 días hábiles
+  assert.equal(businessDaysRemaining(tuesday17pm.toISOString(), saturday10am), 2);
+  // Sábado 10:00 -> domingo 18:00: solo fin de semana => 0 días hábiles
+  assert.equal(businessDaysRemaining(sunday18pm.toISOString(), saturday10am), 0);
+  // Ya vencido o sin fecha
+  assert.equal(businessDaysRemaining(friday10am.toISOString(), monday10am), 0);
+  assert.equal(businessDaysRemaining(null, friday10am), null);
 });
 
 test("buildJiraDay keeps only my issues and ranks attention: returned > blocked > stale", () => {
@@ -87,6 +108,38 @@ test("buildJiraDay keeps only my issues and ranks attention: returned > blocked 
     day.openIssues.map((i) => i.key),
     ["VD-2", "VD-1", "VD-4", "VD-3", "VD-6"]
   );
+});
+
+test("buildJiraDay separates storiesProgress from overall progress", () => {
+  const sprint = {
+    id: 12,
+    name: "Sprint 12",
+    state: "active",
+    startDate: new Date(2026, 11, 1).toISOString(),
+    endDate: new Date(2026, 11, 15).toISOString()
+  };
+  const issues = [
+    issue({ key: "VD-1", issueType: "Story", storyPoints: 5, done: true, stage: "done" }),
+    issue({ key: "VD-2", issueType: "Historia", storyPoints: 3, done: false, stage: "dev" }),
+    issue({ key: "VD-3", issueType: "Bug", storyPoints: 2, done: false, stage: "dev" }),
+    issue({ key: "VD-4", issueType: "Sub-task", storyPoints: 1, done: true, stage: "done" })
+  ];
+
+  const day = buildJiraDay({ sprint, issues, user: ME, now: TUESDAY_10AM });
+  assert.deepEqual(day.progress, {
+    totalCount: 4,
+    completedCount: 2,
+    totalPoints: 11,
+    completedPoints: 6,
+    pointsCompletionRate: 55
+  });
+  assert.deepEqual(day.storiesProgress, {
+    totalCount: 2,
+    completedCount: 1,
+    totalPoints: 8,
+    completedPoints: 5,
+    pointsCompletionRate: 63
+  });
 });
 
 test("buildJiraDay ignores returns from previous sprints and handles no active sprint", () => {
@@ -184,4 +237,31 @@ test("buildStandup on Monday looks back to Friday and works without Jira", () =>
   const standup = buildStandup({ tasks: [], myIssues: [], user: null, now: MONDAY_9AM });
   assert.equal(standup.sinceLabel, "Desde el viernes");
   assert.equal(standup.text, "Desde el viernes:\n- Sin novedades\nHoy:\n- Sin novedades\nBloqueos:\n- Ninguno");
+});
+
+test("flagged issues appear in attention and standup blockers even while in dev", () => {
+  const sprint = {
+    id: 14,
+    name: "Sprint 14",
+    state: "active",
+    startDate: new Date(2026, 11, 1).toISOString(),
+    endDate: new Date(2026, 11, 15).toISOString()
+  };
+  const flaggedIssue = issue({
+    key: "VD-20",
+    summary: "Integrar pasarela",
+    stage: "dev",
+    status: "In Progress",
+    flagged: true,
+    agingDays: 0
+  });
+  const day = buildJiraDay({ sprint, issues: [flaggedIssue], user: ME, now: TUESDAY_10AM });
+  assert.equal(day.attention.length, 1);
+  assert.equal(day.attention[0].kind, "blocked");
+  assert.equal(day.attention[0].detail, "Con impedimento en In Progress");
+
+  const standup = buildStandup({ tasks: [], myIssues: [flaggedIssue], user: ME, now: TUESDAY_10AM });
+  assert.equal(standup.blockers.length, 1);
+  assert.equal(standup.blockers[0].key, "VD-20");
+  assert.equal(standup.blockers[0].status, "In Progress · Impedimento");
 });

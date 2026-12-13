@@ -6,6 +6,7 @@ import * as esbuild from "esbuild-wasm";
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const DIST = path.join(ROOT, "dist");
+const PUBLIC_DIR = path.join(ROOT, "public");
 const WATCH = process.argv.includes("--watch");
 
 async function buildCss() {
@@ -36,7 +37,8 @@ async function copyHtml() {
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Task Vault Local</title>
+    <title>WorkDeck</title>
+    <link id="app-favicon" rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="stylesheet" href="/app.css" />
   </head>
   <body>
@@ -48,9 +50,16 @@ async function copyHtml() {
   await fs.writeFile(path.join(DIST, "index.html"), html, "utf8");
 }
 
+async function copyStaticAssets() {
+  for (const filename of ["favicon.svg", "favicon-unread.svg"]) {
+    await fs.copyFile(path.join(PUBLIC_DIR, filename), path.join(DIST, filename));
+  }
+}
+
 async function main() {
   await fs.mkdir(DIST, { recursive: true });
   await copyHtml();
+  await copyStaticAssets();
   await buildCss();
 
   const buildOptions = {

@@ -1,17 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BarChart3,
+  Bell,
   BookOpen,
   CalendarCheck2,
   CheckCircle2,
   ChevronRight,
+  Flag,
   Moon,
   Plus,
   RefreshCw,
   Search,
   Settings,
-  ShieldCheck,
   Star,
+  StickyNote,
   Sun,
   Sunrise,
   User,
@@ -24,9 +26,13 @@ import type {
   JiraIssue,
   JiraIssueDetail,
   JiraMetricsPayload,
+  JiraPrivateNote,
   JiraSprint,
+  JiraTransition,
   JiraUser,
   MyDayResponse,
+  Reminder,
+  ReminderInput,
   Selection,
   Task,
   TaskStatus,
@@ -38,12 +44,15 @@ import { api } from "./lib/api";
 import {
   cn,
   daysRemaining,
+  DEFAULT_QUICK_TRANSITION_STATUS,
+  formatSprintDaysTooltip,
   getInitials,
   getJiraPrioritySignal,
   getJiraStatusCategory,
   getJiraTypeCategory,
   getStoryPointsValue,
   getJiraIssueStage,
+  normalizeStatusLabel,
   sortJiraIssues,
   sortTasks,
   STATUS_LABELS,
@@ -53,6 +62,8 @@ import {
 import { CommandPalette } from "./components/CommandPalette";
 import { CopyActions } from "./components/CopyActions";
 import { DetailPanel } from "./components/DetailPanel";
+import { JiraFlagModal, type JiraFlagRequest } from "./components/JiraFlagModal";
+import { JiraTransitionModal, type JiraTransitionRequest } from "./components/JiraTransitionModal";
 import { MetricsDashboard } from "./components/MetricsDashboard";
 import { OverlayDropdown, type DropdownOption } from "./components/OverlayDropdown";
 import { SettingsPanel } from "./components/SettingsPanel";
@@ -61,6 +72,8 @@ import { NotificationBell } from "./components/NotificationBell";
 import { useNotifications } from "./lib/useNotifications";
 import { SwipeTaskCard } from "./components/SwipeTaskCard";
 import { SwipeToDelete } from "./components/SwipeToDelete";
+import { SwipeToTransition } from "./components/SwipeToTransition";
+import { WorkDeckLogo } from "./components/WorkDeckLogo";
 
 const TASK_TITLES: Record<string, string> = {
   "operational-today": "Mis tareas · Hoy",
@@ -127,6 +140,8 @@ export default function App() {
   const [theme, setTheme] = useState<"light" | "dark">(resolveInitialTheme);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [vault, setVault] = useState<VaultEntry[]>([]);
+  const [jiraNotes, setJiraNotes] = useState<Record<string, JiraPrivateNote>>({});
+  const [reminders, setReminders] = useState<Reminder[]>([]);
   const [dataError, setDataError] = useState<string | null>(null);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const initialViewApplied = useRef(false);
@@ -158,6 +173,8 @@ export default function App() {
   const [jiraStageFilter, setJiraStageFilter] = useState("all");
   const [jiraDetails, setJiraDetails] = useState<Record<string, JiraIssueDetail>>({});
   const [jiraDetailLoading, setJiraDetailLoading] = useState(false);
+  const [pendingJiraTransition, setPendingJiraTransition] = useState<JiraTransitionRequest | null>(null);
+  const [pendingJiraFlag, setPendingJiraFlag] = useState<JiraFlagRequest | null>(null);
 
   // Jira metrics state
   const [metrics, setMetrics] = useState<JiraMetricsPayload | null>(null);
@@ -209,6 +226,8 @@ export default function App() {
       const payload = await api.getData();
       setTasks(payload.tasks || []);
       setVault(payload.vault || []);
+      setJiraNotes(payload.jiraNotes || {});
+      setReminders(payload.reminders || []);
       if (payload.settings) setSettings(payload.settings);
       setDataError(null);
     } catch (err) {
@@ -381,10 +400,21 @@ export default function App() {
         event.preventDefault();
         handleViewChangeRef.current("home:my-day");
       }
+      if (
+        event.key === "Escape" &&
+        !typing &&
+        !paletteOpen &&
+        !pendingJiraTransition &&
+        !pendingJiraFlag
+      ) {
+        setSelection(null);
+        setDraftTask(null);
+        setDraftVault(null);
+      }
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [startNewTask, startNewVault]);
+  }, [paletteOpen, pendingJiraFlag, pendingJiraTransition, startNewTask, startNewVault]);
 
   const handleViewChange = useCallback(
     (nextView: ViewKey) => {
@@ -463,7 +493,11 @@ export default function App() {
   const notifications = useNotifications({ onInAppAlert: showInAppNotification, onOpen: openNotification });
 
   useEffect(() => {
-    document.title = notifications.unread ? `(${notifications.unread}) Task Vault Local` : "Task Vault Local";
+    document.title = notifications.unread ? `(${notifications.unread}) WorkDeck` : "WorkDeck";
+    const link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+    if (link) {
+      link.href = notifications.unread ? "/favicon-unread.svg" : "/favicon.svg";
+    }
   }, [notifications.unread]);
 
   const openNotificationSettings = useCallback(() => {
@@ -505,6 +539,9 @@ export default function App() {
 
   const jiraBoards = settings?.jira.boards ?? [];
   const activeBoardId = settings?.jira.activeBoardId ?? "";
+  const activeBoard = jiraBoards.find((board) => board.id === activeBoardId) || null;
+  const quickTransitionStatus =
+    activeBoard?.quickTransitionStatus?.trim() || DEFAULT_QUICK_TRANSITION_STATUS;
 
   // Cambiar de tablero desde la barra lateral: se guarda y se recarga lo que se está viendo.
   const handleBoardSwitch = useCallback(
@@ -701,7 +738,9 @@ export default function App() {
       .map((item) => ({ kind: "task" as const, item }));
     const matchedJira = jiraIssues
       .filter((j) =>
-        `${j.key} ${j.summary} ${j.status} ${j.assignee} ${j.issueType}`.toLowerCase().includes(q)
+        `${j.key} ${j.summary} ${j.status} ${j.assignee} ${j.issueType} ${jiraNotes[j.key]?.content || ""}`
+          .toLowerCase()
+          .includes(q)
       )
       .map((item) => ({ kind: "jira" as const, item }));
     const matchedVault = vault
@@ -710,7 +749,7 @@ export default function App() {
       )
       .map((item) => ({ kind: "vault" as const, item }));
     return [...matchedTasks, ...matchedJira, ...matchedVault];
-  }, [search, tasks, jiraIssues, vault]);
+  }, [search, tasks, jiraIssues, jiraNotes, vault]);
 
   // CRUD handlers
   const handleChangeTaskStatus = async (task: Task, nextStatus: TaskStatus) => {
@@ -836,6 +875,178 @@ export default function App() {
       setJiraDetailLoading(false);
     }
   };
+
+  const handleRequestQuickJiraTransition = useCallback(
+    (issue: JiraIssue) => {
+      setPendingJiraTransition({
+        mode: "quick",
+        issue,
+        targetStatus: quickTransitionStatus
+      });
+    },
+    [quickTransitionStatus]
+  );
+
+  const handleRequestExplicitJiraTransition = useCallback(
+    (issue: JiraIssue, transition: JiraTransition) => {
+      setPendingJiraTransition({ mode: "explicit", issue, transition });
+    },
+    []
+  );
+
+  const handleConfirmJiraTransition = useCallback(
+    async (issue: JiraIssue, transition: JiraTransition) => {
+      const result = await api.transitionJiraIssue(issue.key, transition.id);
+      const nextStatus = result.status || transition.toStatus;
+      const nextStage = result.stage || undefined;
+      const nextUpdated = result.updated || new Date().toISOString();
+
+      setJiraIssues((prev) =>
+        prev.map((item) =>
+          item.key === issue.key
+            ? { ...item, status: nextStatus, stage: nextStage ?? item.stage, updated: nextUpdated }
+            : item
+        )
+      );
+      setJiraDetails((prev) => {
+        const existing = prev[issue.key];
+        if (!existing) return prev;
+        return {
+          ...prev,
+          [issue.key]: {
+            ...existing,
+            status: nextStatus,
+            stage: nextStage ?? existing.stage,
+            updated: nextUpdated
+          }
+        };
+      });
+
+      setMetrics(null);
+      if (myDay || view === "home:my-day") {
+        void loadMyDay(true);
+      }
+      if (view === "jira:metrics") {
+        void loadJiraMetrics(true);
+      }
+      notify(`${issue.key} movida a «${nextStatus}»`, "success");
+    },
+    [loadJiraMetrics, loadMyDay, myDay, notify, view]
+  );
+
+  const handleRequestJiraFlag = useCallback((issue: JiraIssue, flagged: boolean) => {
+    setPendingJiraFlag({ issue, flagged });
+  }, []);
+
+  const handleConfirmJiraFlag = useCallback(
+    async (issue: JiraIssue, flagged: boolean, reason: string) => {
+      const result = await api.setJiraIssueFlag(issue.key, flagged, reason);
+      const nextUpdated = result.updated || new Date().toISOString();
+
+      setJiraIssues((prev) =>
+        prev.map((item) =>
+          item.key === issue.key ? { ...item, flagged: result.flagged, updated: nextUpdated } : item
+        )
+      );
+      setJiraDetails((prev) => {
+        const existing = prev[issue.key];
+        if (!existing) return prev;
+        return {
+          ...prev,
+          [issue.key]: {
+            ...existing,
+            flagged: result.flagged,
+            updated: nextUpdated,
+            comments: result.comment ? [...existing.comments, result.comment] : existing.comments
+          }
+        };
+      });
+
+      setMetrics(null);
+      if (myDay || view === "home:my-day") {
+        void loadMyDay(true);
+      }
+      if (view === "jira:metrics") {
+        void loadJiraMetrics(true);
+      }
+      notify(
+        result.flagged
+          ? `${issue.key} marcada con impedimento en Jira`
+          : `Impedimento quitado en ${issue.key}`,
+        "success"
+      );
+    },
+    [loadJiraMetrics, loadMyDay, myDay, notify, view]
+  );
+
+  const handleAddJiraComment = useCallback(
+    async (key: string, body: string) => {
+      try {
+        const created = await api.addJiraComment(key, body);
+        setJiraDetails((prev) => {
+          const existing = prev[key];
+          if (!existing) return prev;
+          return {
+            ...prev,
+            [key]: {
+              ...existing,
+              comments: [...existing.comments, created]
+            }
+          };
+        });
+        notify(`Comentario publicado en ${key}`, "success");
+      } catch (err) {
+        notify(err instanceof Error ? err.message : "No se pudo publicar el comentario en Jira", "error");
+        throw err;
+      }
+    },
+    [notify]
+  );
+
+  const handleSaveJiraPrivateNote = useCallback(
+    async (key: string, content: string) => {
+      try {
+        const res = await api.saveJiraPrivateNote(key, content);
+        setJiraNotes((prev) => {
+          const next = { ...prev };
+          if (res.note) next[res.key] = res.note;
+          else delete next[res.key];
+          return next;
+        });
+      } catch (err) {
+        notify(err instanceof Error ? err.message : "No se pudo guardar la nota privada", "error");
+        throw err;
+      }
+    },
+    [notify]
+  );
+
+  const handleCreateJiraReminder = useCallback(
+    async (payload: ReminderInput) => {
+      try {
+        const created = await api.createReminder(payload);
+        setReminders((prev) => [...prev, created]);
+        notify("Seguimiento programado", "success");
+      } catch (err) {
+        notify(err instanceof Error ? err.message : "No se pudo programar el seguimiento", "error");
+        throw err;
+      }
+    },
+    [notify]
+  );
+
+  const handleDeleteJiraReminder = useCallback(
+    async (id: string) => {
+      try {
+        await api.deleteReminder(id);
+        setReminders((prev) => prev.filter((item) => item.id !== id));
+        notify("Seguimiento eliminado", "info");
+      } catch (err) {
+        notify(err instanceof Error ? err.message : "No se pudo eliminar el seguimiento", "error");
+      }
+    },
+    [notify]
+  );
 
   const importBackup = async (raw: string): Promise<boolean> => {
     try {
@@ -1010,91 +1221,128 @@ export default function App() {
       setSelection({ kind: "jira", id: issue.key });
     };
 
+    const alreadyQuickTarget =
+      normalizeStatusLabel(issue.status) === normalizeStatusLabel(quickTransitionStatus);
+    const privateNoteText = jiraNotes[issue.key]?.content?.trim() || "";
+    const issueHasReminder = reminders.some(
+      (item) => item.enabled && item.jiraIssueKey === issue.key
+    );
+
     // div con rol de botón: dentro van los botones de copiar, y un <button> no puede contener otros.
     return (
-      <div
+      <SwipeToTransition
         key={issue.key}
-        role="button"
-        tabIndex={0}
-        aria-label={`${issue.key} · ${issue.summary}`}
-        onClick={openIssue}
-        onKeyDown={(event) => {
-          if (event.target !== event.currentTarget) return;
-          if (event.key === "Enter" || event.key === " ") {
-            event.preventDefault();
-            openIssue();
-          }
-        }}
-        className={cn(
-          "group relative w-full shrink-0 cursor-pointer overflow-hidden rounded-xl border bg-[var(--card-bg)] py-3.5 pl-4 pr-3.5 text-left shadow-sm outline-none transition hover:bg-[var(--card-hover)] focus-visible:ring-2 focus-visible:ring-[var(--primary)]",
-          active
-            ? "border-[var(--primary)] bg-[color-mix(in_srgb,var(--card-bg)_92%,var(--primary)_8%)] ring-1 ring-[var(--primary)] shadow-md"
-            : "border-[var(--line)] hover:border-[var(--line-strong)] hover:shadow-md"
-        )}
+        targetLabel={quickTransitionStatus}
+        disabled={alreadyQuickTarget}
+        onTrigger={() => handleRequestQuickJiraTransition(issue)}
+        className="shrink-0"
       >
-        <span className={cn("absolute inset-y-0 left-0 w-1", accentBar)} aria-hidden="true" />
+        <div
+          role="button"
+          tabIndex={0}
+          aria-label={`${issue.key} · ${issue.summary}`}
+          onClick={openIssue}
+          onKeyDown={(event) => {
+            if (event.target !== event.currentTarget) return;
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              openIssue();
+            }
+          }}
+          className={cn(
+            "group relative w-full cursor-pointer overflow-hidden rounded-xl border bg-[var(--card-bg)] py-3.5 pl-4 pr-3.5 text-left shadow-sm outline-none transition hover:bg-[var(--card-hover)] focus-visible:ring-2 focus-visible:ring-[var(--primary)]",
+            active
+              ? "border-[var(--primary)] bg-[color-mix(in_srgb,var(--card-bg)_92%,var(--primary)_8%)] ring-1 ring-[var(--primary)] shadow-md"
+              : "border-[var(--line)] hover:border-[var(--line-strong)] hover:shadow-md"
+          )}
+        >
+          <span className={cn("absolute inset-y-0 left-0 w-1", accentBar)} aria-hidden="true" />
 
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0 flex-1">
-            <div className="flex min-h-5 items-center gap-2">
-              <span className="font-mono text-[11px] font-bold text-[var(--primary)]">{issue.key}</span>
-              <CopyActions
-                issueKey={issue.key}
-                title={issue.summary}
-                onCopied={notify}
-                className="opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100"
-              />
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <div className="flex min-h-5 items-center gap-2">
+                <span className="font-mono text-[12px] font-bold text-[var(--primary)]">{issue.key}</span>
+                <CopyActions
+                  issueKey={issue.key}
+                  title={issue.summary}
+                  onCopied={notify}
+                  className="opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100"
+                />
+              </div>
+              <div className="mt-0.5 line-clamp-2 text-[15px] font-semibold leading-snug text-[var(--text)]">
+                {issue.summary}
+              </div>
             </div>
-            <div className="mt-0.5 line-clamp-2 text-[14px] font-semibold leading-snug text-[var(--text)]">
-              {issue.summary}
-            </div>
-          </div>
-          <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
-            <span
-              className={cn(
-                "rounded-md border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider",
-                typeClass
-              )}
-            >
-              {issue.issueType || "Issue"}
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className={cn("h-2 w-2 rounded-full", signalDot)} />
+            <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
               <span
                 className={cn(
-                  "rounded-md border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider",
-                  prioClass
+                  "rounded-md border px-2 py-0.5 text-[11px] font-bold uppercase tracking-wider",
+                  typeClass
                 )}
               >
-                {issue.priority || "Sin prioridad"}
+                {issue.issueType || "Issue"}
               </span>
-            </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className={cn("h-2 w-2 rounded-full", signalDot)} />
+                <span
+                  className={cn(
+                    "rounded-md border px-2 py-0.5 text-[11px] font-bold uppercase tracking-wider",
+                    prioClass
+                  )}
+                >
+                  {issue.priority || "Sin prioridad"}
+                </span>
+              </span>
+            </div>
           </div>
-        </div>
 
-        <div className="mt-2.5 flex items-center justify-between gap-2 text-xs">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span
-              className={cn(
-                "rounded-md border px-2 py-0.5 text-[10.5px] font-bold uppercase tracking-wide",
-                statusClass
+          <div className="mt-2.5 flex items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span
+                className={cn(
+                  "rounded-md border px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide",
+                  statusClass
+                )}
+              >
+                {issue.status || "Sin estado"}
+              </span>
+              {issue.flagged && (
+                <span className="inline-flex items-center gap-1 rounded-md border border-red-500/40 bg-red-500/12 px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide text-red-600 dark:text-red-400">
+                  <Flag className="h-3 w-3 fill-current" />
+                  Impedimento
+                </span>
               )}
-            >
-              {issue.status || "Sin estado"}
-            </span>
-            <span className="rounded-md border border-blue-500/35 bg-blue-500/12 px-2 py-0.5 text-[10.5px] font-bold text-blue-600 dark:text-blue-400">
-              {sp === null ? "— SP" : `${sp} SP`}
+              <span className="rounded-md border border-blue-500/35 bg-blue-500/12 px-2 py-0.5 text-[11px] font-bold text-blue-600 dark:text-blue-400">
+                {sp === null ? "— SP" : `${sp} SP`}
+              </span>
+              {privateNoteText && (
+                <span
+                  title={`Nota privada: ${privateNoteText.slice(0, 140)}`}
+                  className="inline-flex items-center gap-1 rounded-md border border-indigo-500/30 bg-indigo-500/10 px-1.5 py-0.5 text-[11px] font-semibold text-indigo-600 dark:text-indigo-300"
+                >
+                  <StickyNote className="h-3 w-3" />
+                  <span>Nota</span>
+                </span>
+              )}
+              {issueHasReminder && (
+                <span
+                  title="Tiene un seguimiento programado"
+                  className="inline-flex items-center gap-1 rounded-md border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[11px] font-semibold text-amber-700 dark:text-amber-300"
+                >
+                  <Bell className="h-3 w-3" />
+                </span>
+              )}
+            </div>
+
+            <span className="inline-flex max-w-[240px] items-center gap-1.5 text-[var(--muted)]">
+              <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-[var(--primary-border)] bg-[var(--primary-soft)] text-[10px] font-bold text-[var(--primary)]">
+                {getInitials(issue.assignee)}
+              </span>
+              <span className="truncate text-[12.5px] font-medium">{issue.assignee || "Sin asignar"}</span>
             </span>
           </div>
-
-          <span className="inline-flex max-w-[220px] items-center gap-1.5 text-[var(--muted)]">
-            <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-[var(--primary-border)] bg-[var(--primary-soft)] text-[9.5px] font-bold text-[var(--primary)]">
-              {getInitials(issue.assignee)}
-            </span>
-            <span className="truncate text-[12px] font-medium">{issue.assignee || "Sin asignar"}</span>
-          </span>
         </div>
-      </div>
+      </SwipeToTransition>
     );
   };
 
@@ -1114,20 +1362,20 @@ export default function App() {
       >
         <span className="absolute inset-y-0 left-0 w-1 bg-[var(--primary)]/60" aria-hidden="true" />
         <div className="flex items-start justify-between gap-3">
-          <span className="line-clamp-1 text-[14px] font-semibold text-[var(--text)]">
+          <span className="line-clamp-1 text-[15px] font-semibold text-[var(--text)]">
             {entry.title}
           </span>
           <span className="inline-flex shrink-0 items-center gap-1.5">
-            <span className="rounded-md border border-[var(--line)] bg-[var(--panel-soft)] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+            <span className="rounded-md border border-[var(--line)] bg-[var(--panel-soft)] px-2 py-0.5 text-[11px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
               {VAULT_TYPE_LABELS[entry.type] || entry.type}
             </span>
             {entry.favorite && <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-400" />}
           </span>
         </div>
         {preview && (
-          <div className="mt-1 truncate text-xs text-[var(--muted)]">{preview}</div>
+          <div className="mt-1 truncate text-[13px] text-[var(--muted)]">{preview}</div>
         )}
-        <div className="mt-2 truncate text-[11.5px] text-[var(--muted)]">
+        <div className="mt-2 truncate text-[12px] text-[var(--muted)]">
           {entry.tags.length ? entry.tags.map((t) => `#${t}`).join("  ") : "Sin etiquetas"}
         </div>
       </SwipeToDelete>
@@ -1141,12 +1389,10 @@ export default function App() {
       {/* Topbar */}
       <header className="z-30 grid h-[60px] shrink-0 grid-cols-[236px_minmax(200px,1fr)_auto] items-center gap-3.5 border-b border-[var(--line)] bg-[var(--chrome)] px-4 max-lg:grid-cols-[auto_1fr_auto]">
         <div className="flex min-w-0 items-center gap-2.5">
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[var(--primary)] to-indigo-500 text-white shadow-md shadow-blue-500/25">
-            <ShieldCheck className="h-[18px] w-[18px]" />
-          </div>
+          <WorkDeckLogo className="h-8 w-8 shrink-0 rounded-xl shadow-md shadow-blue-500/25" />
           <div className="min-w-0">
             <div className="truncate text-[14.5px] font-bold leading-tight tracking-tight">
-              Task Vault
+              WorkDeck
             </div>
             <div className="hidden truncate text-[11px] text-[var(--muted)] lg:block">
               Local · Privado · Jira
@@ -1538,6 +1784,8 @@ export default function App() {
                 error={myDayError}
                 tasks={operationalTasks}
                 vault={vault}
+                jiraNotes={jiraNotes}
+                reminders={reminders}
                 selectedTaskId={selection?.kind === "task" ? selection.id : null}
                 onRefresh={() => loadMyDay(true)}
                 onSelectTask={(task) => {
@@ -1553,6 +1801,8 @@ export default function App() {
                   setDraftVault(null);
                   setSelection({ kind: "jira", id: issue.key });
                 }}
+                onQuickTransitionIssue={handleRequestQuickJiraTransition}
+                quickTransitionStatus={quickTransitionStatus}
                 onOpenVault={(entry) => {
                   setDraftTask(null);
                   setDraftVault(null);
@@ -1600,6 +1850,19 @@ export default function App() {
                     onMarkVaultUsed={handleMarkVaultUsed}
                     onCreateTaskFromJira={handleCreateTaskFromJira}
                     onRefreshJiraDetail={handleRefreshJiraDetail}
+                    onRequestJiraTransition={handleRequestExplicitJiraTransition}
+                    onRequestJiraFlag={handleRequestJiraFlag}
+                    onAddJiraComment={handleAddJiraComment}
+                    jiraPrivateNote={selectedJiraIssue ? jiraNotes[selectedJiraIssue.key] || null : null}
+                    jiraIssueReminders={
+                      selectedJiraIssue
+                        ? reminders.filter((item) => item.jiraIssueKey === selectedJiraIssue.key)
+                        : []
+                    }
+                    onSaveJiraPrivateNote={handleSaveJiraPrivateNote}
+                    onCreateJiraReminder={handleCreateJiraReminder}
+                    onDeleteJiraReminder={handleDeleteJiraReminder}
+                    quickTransitionStatus={quickTransitionStatus}
                     onNotify={notify}
                   />
                 </aside>
@@ -1619,8 +1882,11 @@ export default function App() {
                     {listCountText}
                   </span>
                   {scope === "jira" && !search.trim() && jiraSprint?.state === "active" && sprintDaysLeft !== null && (
-                    <span className="hidden shrink-0 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 sm:inline-flex">
-                      {sprintDaysLeft}d restantes
+                    <span
+                      className="hidden shrink-0 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 sm:inline-flex"
+                      title={formatSprintDaysTooltip(jiraSprint.endDate)}
+                    >
+                      {sprintDaysLeft}d hábiles
                     </span>
                   )}
                 </div>
@@ -1772,7 +2038,13 @@ export default function App() {
               )}
 
               {/* Scrollable List Cards */}
-              <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-4 py-3.5">
+              <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+                <div
+                  className={cn(
+                    "flex flex-col gap-2.5",
+                    detailMode === "empty" && "mx-auto w-full max-w-5xl"
+                  )}
+                >
                 {dataError && (
                   <div className="rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-xs text-red-500">
                     Error cargando datos: {dataError}
@@ -1925,55 +2197,64 @@ export default function App() {
                 ) : (
                   currentVault.map(renderVaultCard)
                 )}
+                </div>
               </div>
             </section>
 
-            {/* Vertical Resizer (Desktop) */}
-            <div
-              role="separator"
-              aria-orientation="vertical"
-              aria-label="Redimensionar panel de detalle"
-              title="Arrastra para redimensionar · Doble clic para restablecer"
-              onPointerDown={handleResizerDown}
-              onDoubleClick={() => {
-                setEditorWidth(380);
-                localStorage.setItem("task-vault-editor-width", "380");
-              }}
-              className="group relative hidden w-2 shrink-0 cursor-col-resize bg-[var(--list-bg)] lg:block"
-            >
-              <span className="absolute left-1/2 top-1/2 h-11 w-[3px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-[var(--line-strong)] transition-all group-hover:h-16 group-hover:bg-[var(--primary)]" />
-            </div>
+            {detailMode !== "empty" && (
+              /* Detail Panel (Desktop resizable split / Mobile slide-over drawer; only shown when open) */
+              <aside
+                style={{ width: `${editorWidth}px` }}
+                className="relative shrink-0 border-l border-[var(--line)] bg-[var(--panel)] max-lg:fixed max-lg:bottom-2.5 max-lg:right-2.5 max-lg:top-[68px] max-lg:z-40 max-lg:!w-[min(460px,calc(100vw-24px))] max-lg:overflow-hidden max-lg:rounded-2xl max-lg:border max-lg:border-[var(--line-strong)] max-lg:shadow-2xl"
+              >
+                {/* Vertical Resizer overlaid on border so header & filter bar meet flush */}
+                <div
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label="Redimensionar panel de detalle"
+                  title="Arrastra para redimensionar · Doble clic para restablecer"
+                  onPointerDown={handleResizerDown}
+                  onDoubleClick={() => {
+                    setEditorWidth(380);
+                    localStorage.setItem("task-vault-editor-width", "380");
+                  }}
+                  className="group absolute inset-y-0 -left-1.5 z-20 hidden w-3 cursor-col-resize lg:block"
+                >
+                  <span className="absolute inset-y-0 left-1/2 w-[2px] -translate-x-1/2 bg-transparent transition-colors group-hover:bg-[var(--primary)]/70" />
+                </div>
 
-            {/* Detail Panel (Desktop fixed-width split / Mobile slide-over drawer only when open) */}
-            <aside
-              style={{ width: `${editorWidth}px` }}
-              className={cn(
-                "shrink-0 border-l border-[var(--line)] bg-[var(--panel)] max-lg:fixed max-lg:bottom-2.5 max-lg:right-2.5 max-lg:top-[68px] max-lg:z-40 max-lg:!w-[min(460px,calc(100vw-24px))] max-lg:overflow-hidden max-lg:rounded-2xl max-lg:border max-lg:border-[var(--line-strong)] max-lg:shadow-2xl",
-                detailMode === "empty" && "max-lg:hidden"
-              )}
-            >
-              <DetailPanel
-                mode={detailMode}
-                task={selectedTask}
-                vault={selectedVault}
-                jiraIssue={selectedJiraIssue}
-                jiraDetail={selectedJiraIssue ? jiraDetails[selectedJiraIssue.key] || null : null}
-                jiraDetailLoading={jiraDetailLoading}
-                onClose={() => {
-                  setSelection(null);
-                  setDraftTask(null);
-                  setDraftVault(null);
-                }}
-                onSaveTask={handleSaveTask}
-                onDeleteTask={handleDeleteTask}
-                onSaveVault={handleSaveVault}
-                onDeleteVault={handleDeleteVault}
-                onMarkVaultUsed={handleMarkVaultUsed}
-                onCreateTaskFromJira={handleCreateTaskFromJira}
-                onRefreshJiraDetail={handleRefreshJiraDetail}
-                onNotify={notify}
-              />
-            </aside>
+                <DetailPanel
+                  mode={detailMode}
+                  task={selectedTask}
+                  vault={selectedVault}
+                  jiraIssue={selectedJiraIssue}
+                  jiraDetail={selectedJiraIssue ? jiraDetails[selectedJiraIssue.key] || null : null}
+                  jiraDetailLoading={jiraDetailLoading}
+                  onClose={closeDetail}
+                  onSaveTask={handleSaveTask}
+                  onDeleteTask={handleDeleteTask}
+                  onSaveVault={handleSaveVault}
+                  onDeleteVault={handleDeleteVault}
+                  onMarkVaultUsed={handleMarkVaultUsed}
+                  onCreateTaskFromJira={handleCreateTaskFromJira}
+                  onRefreshJiraDetail={handleRefreshJiraDetail}
+                  onRequestJiraTransition={handleRequestExplicitJiraTransition}
+                  onRequestJiraFlag={handleRequestJiraFlag}
+                  onAddJiraComment={handleAddJiraComment}
+                  jiraPrivateNote={selectedJiraIssue ? jiraNotes[selectedJiraIssue.key] || null : null}
+                  jiraIssueReminders={
+                    selectedJiraIssue
+                      ? reminders.filter((item) => item.jiraIssueKey === selectedJiraIssue.key)
+                      : []
+                  }
+                  onSaveJiraPrivateNote={handleSaveJiraPrivateNote}
+                  onCreateJiraReminder={handleCreateJiraReminder}
+                  onDeleteJiraReminder={handleDeleteJiraReminder}
+                  quickTransitionStatus={quickTransitionStatus}
+                  onNotify={notify}
+                />
+              </aside>
+            )}
           </>
         )}
       </div>
@@ -2005,6 +2286,20 @@ export default function App() {
         onOpenBackups={openBackupSettings}
         onOpenMyDay={() => handleViewChange("home:my-day")}
         onToggleTheme={toggleTheme}
+      />
+
+      <JiraTransitionModal
+        request={pendingJiraTransition}
+        currentUser={jiraUser || myDay?.user || metrics?.user || null}
+        onClose={() => setPendingJiraTransition(null)}
+        onConfirm={handleConfirmJiraTransition}
+      />
+
+      <JiraFlagModal
+        request={pendingJiraFlag}
+        currentUser={jiraUser || myDay?.user || metrics?.user || null}
+        onClose={() => setPendingJiraFlag(null)}
+        onConfirm={handleConfirmJiraFlag}
       />
 
       {/* Toast Stack */}
