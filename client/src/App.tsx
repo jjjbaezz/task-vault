@@ -6,6 +6,7 @@ import {
   CalendarCheck2,
   CheckCircle2,
   ChevronRight,
+  ExternalLink,
   Flag,
   Moon,
   Plus,
@@ -38,6 +39,7 @@ import type {
   TaskStatus,
   ToastItem,
   VaultEntry,
+  VaultType,
   ViewKey
 } from "./types";
 import { api } from "./lib/api";
@@ -109,6 +111,13 @@ const VAULT_FILTERS: Array<{ view: ViewKey; label: string }> = [
   { view: "vault:note", label: "Notas" }
 ];
 
+const VAULT_CREATE_OPTIONS: Record<string, { type: VaultType; label: string }> = {
+  "vault:link": { type: "link", label: "Nuevo enlace" },
+  "vault:runbook": { type: "runbook", label: "Nuevos pasos" },
+  "vault:command": { type: "command", label: "Nuevo comando" },
+  "vault:note": { type: "note", label: "Nueva nota" }
+};
+
 const JIRA_STAGE_FILTERS = [
   { key: "dev", label: "En desarrollo" },
   { key: "qa", label: "En QA" },
@@ -169,7 +178,7 @@ export default function App() {
   const [jiraUser, setJiraUser] = useState<JiraUser | null>(null);
   const [jiraIssues, setJiraIssues] = useState<JiraIssue[]>([]);
   const [jiraAssigneeFilter, setJiraAssigneeFilter] = useState("all");
-  const [jiraTypeFilter, setJiraTypeFilter] = useState("all");
+  const [jiraTypeFilter, setJiraTypeFilter] = useState<string[]>([]);
   const [jiraStageFilter, setJiraStageFilter] = useState("all");
   const [jiraDetails, setJiraDetails] = useState<Record<string, JiraIssueDetail>>({});
   const [jiraDetailLoading, setJiraDetailLoading] = useState(false);
@@ -365,11 +374,11 @@ export default function App() {
     setDraftTask(null);
     setDraftVault({
       title: "",
-      type: "note",
+      type: VAULT_CREATE_OPTIONS[view]?.type || "note",
       content: "",
       tags: [],
       meta: {},
-      favorite: false
+      favorite: view === "vault:favorites"
     });
     setSelection({ kind: "vault", id: null });
     if (view === "jira:metrics") {
@@ -652,11 +661,8 @@ export default function App() {
         assigneeOk = issue.assignee === jiraAssigneeFilter;
       }
 
-      let typeOk = true;
       const cat = getJiraTypeCategory(issue.issueType);
-      if (jiraTypeFilter !== "all") {
-        typeOk = cat === jiraTypeFilter;
-      }
+      const typeOk = jiraTypeFilter.length === 0 || jiraTypeFilter.includes(cat);
       return assigneeOk && typeOk;
     });
   }, [jiraIssues, jiraAssigneeFilter, jiraTypeFilter]);
@@ -681,10 +687,10 @@ export default function App() {
   }, [jiraIssuesBeforeStage]);
 
   const jiraFiltersActive =
-    jiraAssigneeFilter !== "all" || jiraTypeFilter !== "all" || jiraStageFilter !== "all";
+    jiraAssigneeFilter !== "all" || jiraTypeFilter.length > 0 || jiraStageFilter !== "all";
   const clearJiraFilters = () => {
     setJiraAssigneeFilter("all");
-    setJiraTypeFilter("all");
+    setJiraTypeFilter([]);
     setJiraStageFilter("all");
     setSelection(null);
   };
@@ -1349,6 +1355,8 @@ export default function App() {
   const renderVaultCard = (entry: VaultEntry) => {
     const active = selection?.kind === "vault" && selection.id === entry.id;
     const preview = (entry.meta?.url || entry.content || "").replace(/\s+/g, " ").trim();
+    const url = entry.meta?.url?.trim() || (entry.type === "link" ? entry.content.trim() : "");
+    const canOpenUrl = /^(https?|smb):\/\/[^\s/]+/i.test(url) && !/\s/.test(url);
     return (
       <SwipeToDelete
         key={entry.id}
@@ -1366,6 +1374,20 @@ export default function App() {
             {entry.title}
           </span>
           <span className="inline-flex shrink-0 items-center gap-1.5">
+            {canOpenUrl && (
+              <a
+                href={url}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-no-swipe
+                onClick={(event) => event.stopPropagation()}
+                aria-label={`Abrir ${entry.title}`}
+                title={`Abrir ${entry.title}`}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-md text-[var(--primary)] transition hover:bg-[var(--primary-soft)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--primary)]"
+              >
+                <ExternalLink className="h-4 w-4" aria-hidden="true" />
+              </a>
+            )}
             <span className="rounded-md border border-[var(--line)] bg-[var(--panel-soft)] px-2 py-0.5 text-[11px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
               {VAULT_TYPE_LABELS[entry.type] || entry.type}
             </span>
@@ -1986,6 +2008,7 @@ export default function App() {
                       <OverlayDropdown
                         label="Tipo"
                         options={TYPE_FILTER_OPTIONS}
+                        multiple
                         value={jiraTypeFilter}
                         onChange={(val) => {
                           setJiraTypeFilter(val);
@@ -2191,11 +2214,36 @@ export default function App() {
                       onClick={startNewVault}
                       className="mt-4 rounded-lg bg-[var(--primary)] px-3.5 py-1.5 text-xs font-semibold text-white"
                     >
-                      + Nuevo recurso
+                      + {VAULT_CREATE_OPTIONS[view]?.label || (view === "vault:favorites" ? "Nuevo favorito" : "Nuevo recurso")}
                     </button>
                   </div>
                 ) : (
-                  currentVault.map(renderVaultCard)
+                  <>
+                    <button
+                      type="button"
+                      onClick={startNewVault}
+                      className={cn(
+                        "group flex w-full shrink-0 items-center justify-between gap-2 rounded-xl border border-dashed px-3.5 py-2.5 text-left text-[13px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)]",
+                        selection?.kind === "vault" && selection.id === null
+                          ? "border-[var(--primary-border)] bg-[var(--primary-soft)] text-[var(--primary)]"
+                          : "border-[var(--line-strong)] bg-[var(--panel-soft)]/50 text-[var(--text-secondary)] hover:border-[var(--primary-border)] hover:bg-[var(--primary-soft)]/50 hover:text-[var(--primary)]"
+                      )}
+                    >
+                      <span className="inline-flex items-center gap-2.5">
+                        <span className="flex h-6 w-6 items-center justify-center rounded-md bg-[var(--primary-soft)] text-[var(--primary)] transition group-hover:scale-105">
+                          <Plus className="h-3.5 w-3.5" />
+                        </span>
+                        <span>
+                          {VAULT_CREATE_OPTIONS[view]?.label ||
+                            (view === "vault:favorites" ? "Nuevo favorito" : "Nuevo recurso")}
+                        </span>
+                      </span>
+                      <kbd className="rounded border border-[var(--line)] bg-[var(--panel)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--muted)]">
+                        V
+                      </kbd>
+                    </button>
+                    {currentVault.map(renderVaultCard)}
+                  </>
                 )}
                 </div>
               </div>

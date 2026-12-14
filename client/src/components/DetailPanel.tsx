@@ -203,7 +203,7 @@ export function DetailPanel({
       setVaultContent(vault.content || "");
       setVaultFavorite(Boolean(vault.favorite));
     }
-  }, [mode, vault?.id, vault?.updatedAt, vault?.title]);
+  }, [mode, vault?.id, vault?.updatedAt, vault?.title, vault?.type, vault?.id ? null : vault]);
 
   const headerTitle =
     mode === "task"

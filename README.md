@@ -16,6 +16,9 @@ node server.js
 
 La app queda en `http://127.0.0.1:4545` y se abre sola en el navegador (`NO_OPEN=1` lo evita).
 
+En Recursos, el icono de enlace de cada tarjeta abre directamente su dirección. Los enlaces `smb://`
+dependen de que el navegador y el sistema permitan abrirlos con una aplicación externa.
+
 Atajos de doble clic:
 - **Windows:** `start.cmd` (instala dependencias y compila si hace falta).
 - **macOS:** `start.command` (también instala dependencias y compila si hace falta).

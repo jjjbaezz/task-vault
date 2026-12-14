@@ -109,9 +109,10 @@ Revisa que cada una tenga sentido. Si tu equipo usa nombres propios (por ejemplo
 - **Mi día**: lo que tienes que mirar hoy (historias devueltas, bloqueadas o estancadas, tus tareas y
   accesos rápidos).
 - **Mis tareas**: tus tareas propias, fuera de Jira (Hoy, Atrasadas, Prioridad…).
-- **Sprint (Jira)**: las historias del sprint, con filtros por persona, tipo y estado.
+- **Sprint (Jira)**: las historias del sprint, con filtros por persona, uno o varios tipos y estado.
 - **Métricas**: avance, velocidad, calidad y tiempos del sprint. El icono ⓘ explica cada una.
-- **Recursos**: enlaces, pasos, comandos y notas que usas a diario.
+- **Recursos**: enlaces, pasos, comandos y notas que usas a diario. Crea uno desde su categoría con la
+  fila rápida al inicio de la lista; en Favoritos se marca automáticamente como favorito.
 - **Buscar cualquier cosa**: `Ctrl+K` (Windows) o `Cmd+K` (Mac).
 
 ## 6. Pasar tus datos de otra instalación (opcional)

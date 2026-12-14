@@ -8,34 +8,39 @@ export interface DropdownOption {
   badge?: string;
 }
 
-interface OverlayDropdownProps {
+type OverlayDropdownProps = {
   label: string;
   options: DropdownOption[];
-  value: string;
-  onChange: (value: string) => void;
   searchable?: boolean;
   searchPlaceholder?: string;
   highlightActive?: boolean;
   className?: string;
-}
+} & (
+  | { multiple: true; value: string[]; onChange: (value: string[]) => void }
+  | { multiple?: false; value: string; onChange: (value: string) => void }
+);
 
-export function OverlayDropdown({
-  label,
-  options,
-  value,
-  onChange,
-  searchable = false,
-  searchPlaceholder = "Filtrar...",
-  highlightActive = true,
-  className
-}: OverlayDropdownProps) {
+export function OverlayDropdown(props: OverlayDropdownProps) {
+  const {
+    label,
+    options,
+    searchable = false,
+    searchPlaceholder = "Filtrar...",
+    highlightActive = true,
+    className
+  } = props;
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const rootRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
-  const selected = options.find((opt) => opt.key === value) || options[0];
-  const isFiltered = highlightActive && value !== "all" && options[0]?.key === "all";
+  const selectedValues = props.multiple ? props.value : [props.value];
+  const selectedLabel = props.multiple
+    ? options.filter((opt) => selectedValues.includes(opt.key)).map((opt) => opt.label).join(", ") || options[0]?.label
+    : (options.find((opt) => opt.key === props.value) || options[0])?.label;
+  const isFiltered =
+    highlightActive && options[0]?.key === "all" &&
+    (props.multiple ? selectedValues.length > 0 : props.value !== "all");
 
   const filteredOptions = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -75,6 +80,7 @@ export function OverlayDropdown({
     <div ref={rootRef} className={cn("relative", className)}>
       <button
         type="button"
+        aria-expanded={open}
         onClick={() => setOpen((prev) => !prev)}
         className={cn(
           "inline-flex h-8 max-w-[290px] items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition",
@@ -84,7 +90,7 @@ export function OverlayDropdown({
         )}
       >
         <span className="shrink-0 opacity-75">{label}:</span>
-        <span className="truncate font-semibold">{selected?.label || "—"}</span>
+        <span className="truncate font-semibold">{selectedLabel || "—"}</span>
         <ChevronDown
           className={cn("h-3.5 w-3.5 shrink-0 opacity-70 transition-transform", open && "rotate-180")}
         />
@@ -112,14 +118,24 @@ export function OverlayDropdown({
               </div>
             ) : (
               filteredOptions.map((opt) => {
-                const active = opt.key === value;
+                const active = props.multiple
+                  ? opt.key === "all" ? selectedValues.length === 0 : selectedValues.includes(opt.key)
+                  : opt.key === props.value;
                 return (
                   <button
                     key={opt.key}
                     type="button"
+                    aria-pressed={props.multiple ? active : undefined}
                     onClick={() => {
-                      onChange(opt.key);
-                      setOpen(false);
+                      if (props.multiple) {
+                        props.onChange(
+                          opt.key === "all" ? [] :
+                            active ? props.value.filter((key) => key !== opt.key) : [...props.value, opt.key]
+                        );
+                      } else {
+                        props.onChange(opt.key);
+                        setOpen(false);
+                      }
                     }}
                     className={cn(
                       "flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition",
