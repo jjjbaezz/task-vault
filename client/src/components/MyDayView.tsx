@@ -648,6 +648,9 @@ export function MyDayView({
                       <ArrowRight className="h-3.5 w-3.5" />
                     </button>
                   )}
+                  <p className="text-[11px] text-[var(--muted)]">
+                    Arrastra una tarea a la derecha para completarla o a la izquierda para eliminarla.
+                  </p>
                 </div>
               )}
             </Panel>

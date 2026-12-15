@@ -128,7 +128,13 @@ export function SwipeTaskCard({
   };
 
   return (
-    <SwipeToDelete active={active} onSelect={onSelect} onDelete={() => onDelete(task)}>
+    <SwipeToDelete
+      active={active}
+      onSelect={onSelect}
+      onDelete={() => onDelete(task)}
+      onSwipeRight={isDone ? undefined : () => onChangeStatus(task, "done")}
+      swipeRightLabel="Completar"
+    >
         <span className={cn("absolute inset-y-0 left-0 w-1", accentBar)} aria-hidden="true" />
 
         <div className="flex items-start justify-between gap-3">
