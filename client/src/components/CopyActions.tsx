@@ -13,7 +13,7 @@ const OPTIONS: { kind: CopyKind; label: string; hint: string }[] = [
 function textFor(kind: CopyKind, issueKey: string, title: string): string {
   if (kind === "key") return issueKey;
   if (kind === "title") return title;
-  return `${issueKey}: ${title}`;
+  return `(${issueKey}): ${title}`;
 }
 
 /**

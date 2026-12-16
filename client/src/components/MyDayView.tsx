@@ -45,6 +45,7 @@ import {
   todayString,
   VAULT_TYPE_LABELS
 } from "../lib/utils";
+import { InfoPopover } from "./InfoPopover";
 import { SwipeTaskCard } from "./SwipeTaskCard";
 import { SwipeToTransition } from "./SwipeToTransition";
 
@@ -149,6 +150,7 @@ function Panel({
   icon,
   title,
   count,
+  info,
   action,
   children,
   className
@@ -156,6 +158,7 @@ function Panel({
   icon: ReactNode;
   title: string;
   count?: number | string;
+  info?: ReactNode;
   action?: ReactNode;
   children: ReactNode;
   className?: string;
@@ -176,6 +179,7 @@ function Panel({
               {count}
             </span>
           )}
+          {info}
         </div>
         {action}
       </header>
@@ -610,6 +614,11 @@ export function MyDayView({
               icon={<ListChecks className="h-4 w-4" />}
               title="Hoy"
               count={todayTasks.length}
+              info={
+                <InfoPopover label="Ayuda sobre Hoy" title="Gestos rápidos">
+                  <p>Arrastra una tarea a la derecha para completarla o a la izquierda para eliminarla.</p>
+                </InfoPopover>
+              }
               action={
                 <button type="button" onClick={onNewTask} className={linkButton} title="Nueva tarea (N)">
                   <Plus className="h-3.5 w-3.5" />
@@ -648,9 +657,6 @@ export function MyDayView({
                       <ArrowRight className="h-3.5 w-3.5" />
                     </button>
                   )}
-                  <p className="text-[11px] text-[var(--muted)]">
-                    Arrastra una tarea a la derecha para completarla o a la izquierda para eliminarla.
-                  </p>
                 </div>
               )}
             </Panel>
@@ -660,6 +666,17 @@ export function MyDayView({
               icon={<Target className="h-4 w-4" />}
               title="Mi sprint"
               count={jira?.sprint ? sprintOpenIssues.length : undefined}
+              info={
+                onQuickTransitionIssue ? (
+                  <InfoPopover label="Ayuda sobre Mi sprint" title="Cambio rápido de estado">
+                    <p>
+                      Arrastra una fila a la derecha para moverla a{" "}
+                      <strong className="font-semibold text-[var(--text)]">{quickTransitionStatus}</strong> (pide
+                      confirmación).
+                    </p>
+                  </InfoPopover>
+                ) : undefined
+              }
               action={
                 jira?.sprint ? (
                   <div
@@ -860,15 +877,6 @@ export function MyDayView({
                       })}
                     </ul>
                   )}
-                  {sprintOpenIssues.length > 0 && onQuickTransitionIssue && (
-                    <p className="text-[11px] text-[var(--muted)]">
-                      Arrastra una fila a la derecha para moverla a{" "}
-                      <strong className="font-semibold text-[var(--text-secondary)]">
-                        {quickTransitionStatus}
-                      </strong>{" "}
-                      (pide confirmación).
-                    </p>
-                  )}
                 </div>
               )}
             </Panel>
@@ -930,6 +938,14 @@ export function MyDayView({
             <Panel
               icon={<MessageSquareText className="h-4 w-4" />}
               title="Standup"
+              info={
+                <InfoPopover label="¿Qué incluye el Standup?" title="Standup">
+                  <p>
+                    Tus movimientos en Jira y tareas cerradas desde el día hábil anterior. &ldquo;Copiar&rdquo; lo deja
+                    en texto listo para pegar en la daily.
+                  </p>
+                </InfoPopover>
+              }
               action={
                 <button
                   type="button"
@@ -966,10 +982,6 @@ export function MyDayView({
                   />
                 </div>
               )}
-              <p className="mt-3 text-[11px] text-[var(--muted)]">
-                Tus movimientos en Jira y tareas cerradas desde el día hábil anterior. "Copiar" lo deja en texto
-                listo para pegar en la daily.
-              </p>
             </Panel>
           </div>
         </div>
